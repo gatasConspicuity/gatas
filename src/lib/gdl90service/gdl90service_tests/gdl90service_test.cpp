@@ -173,9 +173,9 @@ TEST_CASE("ownship position", "[single-file]")
 
     GATAS::OwnshipPositionInfo thisIsUs{
         .timestamp = 1700000000, // Unix timestamp
+        .ellipseHeight = tc.alt,    // ~1000m MSL + ~47m geoid separation for NL
         .lat = tc.lat,           // Amsterdam area
         .lon = tc.lon,
-        .ellipseHeight = tc.alt,    // ~1000m MSL + ~47m geoid separation for NL
         .verticalSpeed = tc.vspeed, // Stable cruise
         .groundSpeed = tc.speed,    // ~107 knots, typical light aircraft cruise
         .track = tc.track,          // Heading west
