@@ -20,6 +20,7 @@ def test_add_and_remove_aircraft(
         "category": "Small",
         "addressType": "OGN",
         "address": 0x123456,
+        "privacy": False,
         "noTrack": False,
         "groundStation": False,
         "heightAboveGps": 0,
@@ -35,10 +36,10 @@ def test_add_and_remove_aircraft(
         ui.select(temporary_callsign)
         assert api.wait_for_active_aircraft(temporary_callsign)
         ui.delete_selected(temporary_callsign)
-        assert api.get(f"/api/Config/aircraft/{temporary_callsign}.json") is None
+        assert api.get_aircraft(temporary_callsign) is None
     finally:
-        if api.get(f"/api/Config/aircraft/{temporary_callsign}.json") is not None:
+        api.set_section("config", original_general_config)
+        if api.get_aircraft(temporary_callsign) is not None:
             api.delete_aircraft(temporary_callsign)
-        api.post("/api/Config/config.json", original_general_config)
         if not original_general_config.get("_dirty", True):
             api.save()

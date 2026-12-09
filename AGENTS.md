@@ -121,7 +121,7 @@ auto str = config.strValueByPath(defaultValue, "SectionName", "keyName");
 bool en = config.isModuleEnabled("ModuleName");
 ```
 
-The firmware build embeds `src/pico/gatas_default_config.json`, with an optional `src/pico/gatas_local_config.json` overlay. The top-level `modules` value is a comma-separated string of module names.
+The firmware build embeds `src/pico/gatas_default_config.ini`, with an optional `src/pico/gatas_local_config.ini` overlay. The `[Modules]` section has a comma-separated `modules` value.
 
 ### Hardware Abstraction Base Classes
 
@@ -163,7 +163,7 @@ Firmware code favors fixed-size containers and predictable memory behavior. Pref
 | `src/lib/core/ace/messages.hpp` | Core message type definitions |
 | `src/lib/gatas_module.cmake` | Template/pattern for new modules |
 | `src/pico/main.cpp` | Firmware entry point and module instantiation |
-| `src/pico/gatas_default_config.json` | Embedded configuration defaults |
+| `src/pico/gatas_default_config.ini` | Embedded configuration defaults |
 | `src/lib/mocks/` | Desktop test mocks |
 | `src/SystemGUI/` | Web Interface |
 | `doc/message-bus.md` | Message bus flow documentation |
@@ -174,7 +174,7 @@ Firmware code favors fixed-size containers and predictable memory behavior. Pref
 2. Follow an existing module pattern such as `src/lib/ogn/`
 3. Add a `CMakeLists.txt` that includes `src/lib/gatas_module.cmake` and calls `gatas_add_module(...)`
 4. Add the new subdirectory to `src/lib/CMakeLists.txt`
-5. Link the target in `src/pico/CMakeLists.txt` and wire registration, construction, and loading in `src/pico/main.cpp`. Update the JSON defaults if the module needs settings or should be enabled by default.
+5. Link the target in `src/pico/CMakeLists.txt` and wire registration, construction, and loading in `src/pico/main.cpp`. Update the INI defaults if the module needs settings or should be enabled by default.
 6. Add or extend desktop tests when the module has logic that can be validated off-target
 
 ## Message Bus Diagram Maintenance
@@ -183,4 +183,4 @@ Search for the affected message type across headers and implementations, for exa
 
 ## Vendor Dependencies
 
-Vendored libraries live under `src/vendor/` and include ETL, ArduinoJson, FANET, FLARM, gdl90, libcrc, libmodes, and others. External runtime dependencies such as Pico SDK and FreeRTOS are supplied via environment variables for firmware builds.
+Vendored libraries live under `src/vendor/` and include ETL, FANET, FLARM, gdl90, libcrc, libmodes, and others. External runtime dependencies such as Pico SDK and FreeRTOS are supplied via environment variables for firmware builds.

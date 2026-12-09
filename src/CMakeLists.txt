@@ -13,7 +13,6 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/gdl90 GDL90)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/libcrc libcrc)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/libmodes libmodes)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/FLARM flarm::flarm)
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/ArduinoJson ArduinoJson)
 
 # Add subdirectories for each project
 add_subdirectory(lib/adsbdecoder/adsbdecoder_tests)

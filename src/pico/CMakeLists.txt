@@ -5,18 +5,20 @@ set(CMAKE_CXX_STANDARD 20)
 set(PICO_CXX_ENABLE_EXCEPTIONS 0)
 set(PICO_CXX_ENABLE_RTTI 0)
 
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/generated)
-set(DEFAULT_CONFIG_HEADER "${CMAKE_CURRENT_LIST_DIR}/generated/default_config.hpp")
-set(OPTIMIZE_SCRIPT ${CMAKE_CURRENT_LIST_DIR}/external/optimizejson.py
-                    gatas_default_config.json ${DEFAULT_CONFIG_HEADER})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(DEFAULT_CONFIG_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/default_config.hpp")
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(DEFAULT_CONFIG_FILE "${CMAKE_CURRENT_LIST_DIR}/gatas_default_config.ini")
+set(EMBED_INI "${CMAKE_CURRENT_LIST_DIR}/external/embedini.py")
+set(EMBED_COMMAND ${Python3_EXECUTABLE} ${EMBED_INI} ${DEFAULT_CONFIG_FILE} ${DEFAULT_CONFIG_HEADER})
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-             "${CMAKE_CURRENT_LIST_DIR}/gatas_default_config.json")
+             "${DEFAULT_CONFIG_FILE}" "${EMBED_INI}")
 
-set(LOCAL_CONFIG_FILE "${CMAKE_CURRENT_LIST_DIR}/gatas_local_config.json")
-if(EXISTS "${LOCAL_CONFIG_FILE}")
-  list(APPEND OPTIMIZE_SCRIPT --overlay "${LOCAL_CONFIG_FILE}")
+set(GATAS_LOCAL_CONFIG_FILE "${CMAKE_CURRENT_LIST_DIR}/gatas_local_config.ini" CACHE FILEPATH "Optional INI overlay")
+if(EXISTS "${GATAS_LOCAL_CONFIG_FILE}")
+  list(APPEND EMBED_COMMAND --overlay "${GATAS_LOCAL_CONFIG_FILE}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-               "${LOCAL_CONFIG_FILE}")
+               "${GATAS_LOCAL_CONFIG_FILE}")
   message(STATUS "Applying local configuration overlay")
 else()
   message(STATUS "No local configuration overlay found")
@@ -32,12 +34,16 @@ if(NOT DEFINED PICO_PLATFORM)
 endif()
 
 execute_process(
-  COMMAND ${OPTIMIZE_SCRIPT}
-  WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR} ECHO_OUTPUT_VARIABLE ECHO_ERROR_VARIABLE)
+  COMMAND ${EMBED_COMMAND}
+  WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+  RESULT_VARIABLE EMBED_RESULT)
+if(NOT EMBED_RESULT EQUAL 0)
+  message(FATAL_ERROR "Could not embed the INI configuration")
+endif()
 
 # All defines go in config.hpp that should not be configurable for the board
 # itself. Default configurations could go here if that makes sense
-set(CONFIG_HEADER "${CMAKE_CURRENT_LIST_DIR}/generated/config.hpp")
+set(CONFIG_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/config.hpp")
 configure_file(config.hpp.in ${CONFIG_HEADER} @ONLY)
 
 add_library(gatas_build_options INTERFACE)
@@ -51,7 +57,7 @@ target_compile_options(gatas_build_options INTERFACE
 include(${CMAKE_CURRENT_LIST_DIR}/../gatas_version.cmake)
 string(TIMESTAMP BUILD_TIMESTAMP_EPOCH "%s" UTC)
 
-set(BUILD_TIME_HEADER "${CMAKE_CURRENT_LIST_DIR}/generated/build_time.hpp")
+set(BUILD_TIME_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/build_time.hpp")
 string(TIMESTAMP BUILD_TIMESTAMP "%Y-%m-%d %H:%M:%SZ" UTC)
 configure_file(build_time.hpp.in "${BUILD_TIME_HEADER}" @ONLY)
 
@@ -139,6 +145,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../vendor vendorLib)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../lib globalLib)
 
 target_include_directories(${PROJECT_NAME} PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
   ${CMAKE_CURRENT_LIST_DIR}
   ${CMAKE_CURRENT_LIST_DIR}/../lib/include)
 
@@ -173,7 +180,6 @@ target_link_libraries(
           etl::etl
           fanet::fanet
           adsl::adsl
-          ArduinoJson
           # /lib
           core
           pioserial

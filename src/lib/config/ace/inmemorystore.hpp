@@ -55,6 +55,17 @@ public:
         return (const uint8_t *)store;
     }
 
+    uint8_t *mutableData()
+    {
+        return store;
+    }
+
+    // The INI editor updates the backing bytes and terminator before updating the cursor.
+    void setWrittenSize(size_t size)
+    {
+        position = size;
+    }
+
     size_t writtenSize() const
     {
         return position;

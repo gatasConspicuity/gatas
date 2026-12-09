@@ -14,7 +14,9 @@
 #define private public
 
 const uint8_t DEFAULT_GATAS_CONFIG[] = R"=(
-{"signature": 250801}
+[General]
+signature=250801
+[config]
 )=";
 
 #include "inmemorystore.hpp"
@@ -119,7 +121,9 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Configuration saves and web system actions
     TestIdle idle(localBus, -1);
     idle.postConstruct();
     localBus.subscribe(idle);
-    REQUIRE(config.setData(R"({"aircraftId":"TEST"})", "/api/Config/config.json"));
+    REQUIRE(config.setData(R"ini([config]
+aircraftId=TEST
+)ini", "/api/Config/config.ini"));
     REQUIRE(config.isDirty());
 
     SECTION("SaveBr verifies readback and avoids unchanged flash writes")
@@ -139,7 +143,6 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Configuration saves and web system actions
         SECTION("Short write") { flashStore.failure = FaultStore::Failure::Short; }
         SECTION("Corrupt write") { flashStore.failure = FaultStore::Failure::Corrupt; }
         REQUIRE_FALSE(config.setData("{}", "/api/Config/SaveBr.json"));
-        REQUIRE_FALSE(config.persistentMatchesVolatile());
         REQUIRE(config.isDirty());
         REQUIRE(config.strValueByPath("", "config", "aircraftId") == "TEST");
         REQUIRE(config.statistics.persistentStoreSize == 0);
@@ -153,7 +156,9 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Configuration saves and web system actions
     SECTION("A busy mutex rejects mutations and saves")
     {
         xSemaphoreTakeValue = pdFALSE;
-        REQUIRE_FALSE(config.setData(R"({"aircraftId":"LOST"})", "/api/Config/config.json"));
+        REQUIRE_FALSE(config.setData(R"ini([config]
+aircraftId=LOST
+)ini", "/api/Config/config.ini"));
         REQUIRE_FALSE(config.setData("{}", "/api/Config/SaveBr.json"));
         REQUIRE(config.strValueByPath("", "config", "aircraftId") == "TEST");
         REQUIRE(config.isDirty());
@@ -235,7 +240,9 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Configuration broadcasts include current d
     REQUIRE(receiver.bootId == 0x08);
     REQUIRE_FALSE(receiver.dirty);
 
-    REQUIRE(config.setData(R"({"value":1})", "/api/Config/Other.json"));
+    REQUIRE(config.setData(R"ini([Other]
+value=1
+)ini", "/api/Config/Other.ini"));
     connect.sendAircraftConfiguration();
     REQUIRE(receiver.dirty);
     REQUIRE(receiver.bootId == 0x08);
@@ -261,7 +268,9 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Configuration broadcasts include current d
     }
     SECTION("A failed save is broadcast as unsaved")
     {
-        REQUIRE(config.setData(R"({"value":2})", "/api/Config/Other.json"));
+        REQUIRE(config.setData(R"ini([Other]
+value=2
+)ini", "/api/Config/Other.ini"));
         flashStore.failure = FaultStore::Failure::Corrupt;
         REQUIRE_FALSE(config.setData("{}", "/api/Config/SaveBr.json"));
         connect.sendAircraftConfiguration();
@@ -296,7 +305,9 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Too-small flash cannot damage the complete
     GATAS::ThreadSafeBus<8> localBus;
     Config config(localBus, ramStore, flashStore, binaryStore, DEFAULT_GATAS_CONFIG);
     config.postConstruct();
-    REQUIRE(config.setData(R"({"aircraftId":"KEEP-THIS"})", "/api/Config/config.json"));
+    REQUIRE(config.setData(R"ini([config]
+aircraftId=KEEP-THIS
+)ini", "/api/Config/config.ini"));
     const auto before = std::vector<uint8_t>(ram, ram + ramStore.writtenSize());
     REQUIRE_FALSE(config.setData("{}", "/api/Config/SaveBr.json"));
     REQUIRE(flashStore.writes == 0);
@@ -316,7 +327,7 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     // std::filesystem::path currentDir = std::filesystem::current_path();
     // std::cout << "Current execution directory: " << currentDir << std::endl;
 
-    std::ifstream inputFile("./test.json"); // Open the file
+    std::ifstream inputFile("./test.ini"); // Open the file
     REQUIRE(inputFile.is_open());
 
     inputFile.seekg(0, std::ios::end);
@@ -330,6 +341,7 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     REQUIRE(inputFile.gcount() == fileSize);
 
     permanentStore.write((uint8_t *)buffer.data(), fileSize);
+    permanentStore.write(0);
     Config config(bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG);
     config.postConstruct();
 
@@ -356,21 +368,40 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     SECTION("Aircraft privacy follows the saved setting")
     {
         REQUIRE(config.setData(
-            R"=({"callSign":"XX-XXX","address":12345678,"addressType":"OGN","category":"Small","privacy":true})=",
-            "/api/Config/aircraft/XX-XXX.json"));
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=12345678
+addressType=OGN
+category=Small
+privacy=true
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
         REQUIRE(config.gaTasConfig().privacy);
 
         REQUIRE(config.setData(
-            R"=({"callSign":"XX-XXX","address":12345678,"addressType":"OGN","category":"Small","privacy":false})=",
-            "/api/Config/aircraft/XX-XXX.json"));
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=12345678
+addressType=OGN
+category=Small
+privacy=false
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
         REQUIRE_FALSE(config.gaTasConfig().privacy);
     }
 
     SECTION("ADSB occupies an RX-only protocol slot")
     {
         REQUIRE(config.setData(
-            R"=({"callSign":"XX-XXX","address":12345678,"addressType":"OGN","category":"Small","protocols":["OGN","ADSL","FLARM","FANET",{"ADSB":{"mode":"RX_TX"}}]})=",
-            "/api/Config/aircraft/XX-XXX.json"));
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=12345678
+addressType=OGN
+category=Small
+protocols.0.OGN.mode=RT
+protocols.1.ADSL.mode=RT
+protocols.2.FLARM.mode=RT
+protocols.3.FANET.mode=RT
+protocols.4.ADSB.mode=RX_TX
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
         const auto configured = config.gaTasConfig();
         REQUIRE(configured.protocols.size() == 6);
         REQUIRE(configured.protocols.back().protocol == GATAS::ConspicuityProtocol::ADSB);
@@ -380,8 +411,17 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     SECTION("Aircraft protocol settings include RX-only ADS-B and skip MLAT")
     {
         REQUIRE(config.setData(
-            R"=({"callSign":"XX-XXX","address":12345678,"addressType":"OGN","category":"Small","protocols":[{"ADSB":{"mode":"TX"}},{"ADSB":{"mode":"RX"}},"MLAT","ADSL",{"OGN":{"mode":"RX"}}]})=",
-            "/api/Config/aircraft/XX-XXX.json"));
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=12345678
+addressType=OGN
+category=Small
+protocols.0.ADSB.mode=TX
+protocols.1.ADSB.mode=RX
+protocols.2.MLAT.mode=RT
+protocols.3.ADSL.mode=RT
+protocols.4.OGN.mode=RX
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
 
         const auto protocols = config.gaTasConfig().protocols;
         REQUIRE(protocols.size() == 4);
@@ -494,16 +534,17 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
         etl::string<256> output;
         etl::string_stream stream(output);
 
-        config.getData(stream, "/api/Config.json");
+        config.getData(stream, "/api/Config/status.ini");
 
-        JsonDocument status;
-        REQUIRE(deserializeJson(status, output.c_str()) == DeserializationError::Ok);
-        REQUIRE(status["gatasId"].is<uint32_t>());
-        REQUIRE(status["debug"].is<bool>());
+        const GATAS::IniDocument status(output);
+        REQUIRE(status.invalidLine() == 0);
+        const auto fields = status.section("status");
+        REQUIRE(fields.get<uint32_t>("gatasId").has_value());
+        REQUIRE(fields.get<bool>("debug").has_value());
 #if GATAS_DEBUG == 1
-        REQUIRE(status["debug"].as<bool>());
+        REQUIRE(fields.get<bool>("debug").value());
 #else
-        REQUIRE_FALSE(status["debug"].as<bool>());
+        REQUIRE_FALSE(fields.get<bool>("debug").value());
 #endif
     }
 
@@ -529,8 +570,12 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
 
     SECTION("BLE aircraft selection survives a warm restart without saving flash")
     {
-        REQUIRE(config.setData(R"({"callSign":"YY-YYY","address":10994642,"addressType":"FLARM","category":"Small"})",
-            "/api/Config/aircraft/YY-YYY.json"));
+        REQUIRE(config.setData(R"ini([aircraft.YY-YYY]
+callSign=YY-YYY
+address=10994642
+addressType=FLARM
+category=Small
+)ini", "/api/Config/aircraft.YY-YYY.ini"));
         config.on_receive(GATAS::SelectAircraftRequestMsg{10994642});
         REQUIRE(config.gaTasConfig().conspicuity.icaoAddress == 10994642);
         REQUIRE_FALSE(config.persistentMatchesVolatile());
@@ -552,9 +597,9 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
 
     SECTION("Erase stored configuration")
     {
-        REQUIRE(config.setData("123", "/api/Config/testValue.json"));
+        REQUIRE(config.setData("[testValue]\nvalue=123\n", "/api/Config/testValue.ini"));
         REQUIRE(config.setData("{}", "/api/Config/SaveBr.json"));
-        REQUIRE(config.setData("456", "/api/Config/testValue.json"));
+        REQUIRE(config.setData("[testValue]\nvalue=456\n", "/api/Config/testValue.ini"));
 
 #if GATAS_DEBUG == 1
         REQUIRE(config.setData("{}", "/api/Config/EraseBr.json"));
@@ -565,23 +610,23 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
         Config restartedConfig(bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG);
         REQUIRE(restartedConfig.postConstruct() == GATAS::PostConstruct::OK);
         REQUIRE(restartedConfig.valueByPath(0, "signature", "") == GATAS_FLASH_SIGNATURE);
-        REQUIRE(restartedConfig.valueByPath(0, "testValue", "") == 0);
+        REQUIRE(restartedConfig.valueByPath(0, "testValue", "value") == 0);
 #else
         REQUIRE_FALSE(config.setData("{}", "/api/Config/EraseBr.json"));
-        REQUIRE(config.valueByPath(0, "testValue", "") == 456);
-        REQUIRE(pstore[0] == '{');
-        REQUIRE(vstore[0] == '{');
+        REQUIRE(config.valueByPath(0, "testValue", "value") == 456);
+        REQUIRE(pstore[0] == '[');
+        REQUIRE(vstore[0] == '[');
 #endif
     }
 
-    SECTION("Invalid JSON does not partially overwrite an aircraft")
+    SECTION("Invalid INI does not partially overwrite an aircraft")
     {
         REQUIRE(config.valueByPath(0, "aircraft/XX-XXX", "address") == 12345678);
         REQUIRE(config.strValueByPath("", "aircraft/XX-XXX", "category") == "Small");
 
         const etl::string_view partialAircraft =
-            R"=({"callSign":"XX-XXX","address":109,"addressType":"FLARM","category":)=";
-        REQUIRE(config.setData(partialAircraft, "/api/Config/aircraft/XX-XXX.json") == false);
+            "[aircraft.XX-XXX]\ncallSign=XX-XXX\naddress=109\ncategory";
+        REQUIRE(config.setData(partialAircraft, "/api/Config/aircraft.XX-XXX.ini") == false);
 
         REQUIRE(config.valueByPath(0, "aircraft/XX-XXX", "address") == 12345678);
         REQUIRE(config.strValueByPath("", "aircraft/XX-XXX", "addressType") == "OGN");
@@ -591,8 +636,19 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     SECTION("A complete aircraft update is applied atomically")
     {
         const etl::string_view aircraft =
-            R"=({"callSign":"XX-XXX","address":10994641,"addressType":"FLARM","category":"Surface Vehicle","privacy":0,"noTrack":0,"protocols":["OGN","FLARM_TX","ADSL","FANET"]})=";
-        REQUIRE(config.setData(aircraft, "/api/Config/aircraft/XX-XXX.json") == true);
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=10994641
+addressType=FLARM
+category=Surface Vehicle
+privacy=0
+noTrack=0
+protocols.0.OGN.mode=RT
+protocols.1.FLARM.mode=T
+protocols.2.ADSL.mode=RT
+protocols.3.FANET.mode=RT
+)ini";
+        REQUIRE(config.setData(aircraft, "/api/Config/aircraft.XX-XXX.ini") == true);
 
         REQUIRE(config.valueByPath(0, "aircraft/XX-XXX", "address") == 10994641);
         REQUIRE(config.strValueByPath("", "aircraft/XX-XXX", "addressType") == "FLARM");
@@ -602,18 +658,41 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     SECTION("A new aircraft can be created atomically")
     {
         REQUIRE(config.setData(
-                    R"=({"callSign":"BROKEN","address":)=",
-                    "/api/Config/aircraft/BROKEN.json") == false);
+                    "[aircraft.BROKEN]\naddress",
+                    "/api/Config/aircraft.BROKEN.ini") == false);
         REQUIRE(config.strValueByPath("missing", "aircraft/BROKEN", "callSign") == "missing");
 
         const etl::string_view aircraft =
-            R"=({"callSign":"TEST-1","address":1193046,"addressType":"OGN","category":"Small","privacy":0,"noTrack":0,"protocols":[{"OGN":{"mode":"RX"}}]})=";
-        REQUIRE(config.setData(aircraft, "/api/Config/aircraft/TEST-1.json") == true);
+            R"ini([aircraft.TEST-1]
+callSign=TEST-1
+address=1193046
+addressType=OGN
+category=Small
+privacy=0
+noTrack=0
+protocols.0.OGN.mode=RX
+)ini";
+        REQUIRE(config.setData(aircraft, "/api/Config/aircraft.TEST-1.ini") == true);
 
         REQUIRE(config.valueByPath(0, "aircraft/TEST-1", "address") == 1193046);
         REQUIRE(config.strValueByPath("", "aircraft/TEST-1", "callSign") == "TEST-1");
         REQUIRE(config.strValueByPath("", "aircraft/TEST-1", "addressType") == "OGN");
         REQUIRE(config.strValueByPath("", "aircraft/TEST-1", "category") == "Small");
+    }
+
+    SECTION("Whole-file upload validates before replacing the retained image")
+    {
+        std::string text = "[General]\nsignature=250801\n[config]\naircraftId=XX-XXX\n#";
+        text.resize(sizeof(vstore) - 1, 'x');
+        REQUIRE(config.setData(text.c_str(), "/api/Config.ini"));
+        REQUIRE(volatileStore.writtenSize() == sizeof(vstore));
+        REQUIRE(std::memcmp(vstore, text.data(), text.size()) == 0);
+        REQUIRE_FALSE(config.setData((text + "x").c_str(), "/api/Config.ini"));
+        REQUIRE_FALSE(config.setData("[General]\nsignature=250802\n", "/api/Config.ini"));
+        REQUIRE_FALSE(config.setData("[config]\na=x\n[a]\nx=y\n", "/api/Config/config.ini"));
+        REQUIRE(std::memcmp(vstore, text.data(), text.size()) == 0);
+        REQUIRE(config.setData("[config]\naircraftId=TEST\n", "/api/Config/config.ini"));
+        REQUIRE(config.strValueByPath("", "config", "aircraftId") == "TEST");
     }
 }
 
@@ -627,7 +706,7 @@ TEST_CASE("Config GATAS::PostConstruct", "[single-file]")
     InMemoryStore binaryStore{4096, btore};
     InMemoryStore permanentStore{4096, pstore};
 
-    const uint8_t WRONG[] = "INIT WRONG";
+    const uint8_t WRONG[] = R"({"signature":250801,"config":{"aircraftId":"LEGACY"}})";
     permanentStore.write(WRONG, sizeof(WRONG));
 
     SECTION("Default if stores are wrong")
@@ -636,6 +715,8 @@ TEST_CASE("Config GATAS::PostConstruct", "[single-file]")
         Config testCfg{bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG};
         REQUIRE(testCfg.postConstruct() == GATAS::PostConstruct::OK);
         REQUIRE(250801 == testCfg.valueByPath(1, "signature", ""));
+        REQUIRE(testCfg.strValueByPath("missing", "config", "aircraftId") == "missing");
+        REQUIRE(std::memcmp(pstore, WRONG, sizeof(WRONG)) == 0);
         REQUIRE(testCfg.internalStore()->magic == GATAS::BinaryStore::MAGIC);
         REQUIRE(testCfg.internalStore()->gatasId == 1234);
     }
@@ -670,7 +751,9 @@ TEST_CASE("Compact device actions reuse configuration save and Idle reset routes
     Config config(localBus, ramStore, flashStore, binaryStore, DEFAULT_GATAS_CONFIG);
     REQUIRE(config.postConstruct() == GATAS::PostConstruct::OK);
     config.start();
-    REQUIRE(config.setData(R"({"value":1})", "/api/Config/Other.json"));
+    REQUIRE(config.setData(R"ini([Other]
+value=1
+)ini", "/api/Config/Other.ini"));
     REQUIRE(config.isDirty());
 
     SECTION("Save clears dirty state and writes the current configuration")

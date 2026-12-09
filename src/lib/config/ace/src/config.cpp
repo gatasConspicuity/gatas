@@ -16,8 +16,6 @@
 
 #include "pico/rand.h"
 
-static constexpr char SIGNATURE[] = "signature";
-
 etl::string_view Config::loadLocationToString(LoadLocation location) const
 {
     switch (location)
@@ -33,11 +31,41 @@ etl::string_view Config::loadLocationToString(LoadLocation location) const
     }
 }
 
+namespace
+{
+using etl::string_view;
+
+string_view storeText(const ConfigStore &store)
+{
+    const auto *start = reinterpret_cast<const char *>(store.data());
+    const auto *end = static_cast<const char *>(std::memchr(start, 0, store.capacity()));
+    return end ? string_view(start, static_cast<size_t>(end - start)) : string_view{};
+}
+
+bool validConfig(string_view text)
+{
+    const GATAS::IniDocument ini(text);
+    return ini.section("General").get<uint32_t>("signature") == GATAS_FLASH_SIGNATURE &&
+           !ini.invalidLine();
+}
+
+constexpr string_view configurationPath = "/api/Config.ini";
+constexpr string_view sectionPrefix = "/api/Config/";
+
+string_view requestSection(string_view path)
+{
+    if (!path.starts_with(sectionPrefix) || !path.ends_with(".ini"))
+    {
+        return {};
+    }
+    return path.substr(sectionPrefix.size(), path.size() - sectionPrefix.size() - 4);
+}
+}
+
 GATAS::PostConstruct Config::postConstruct()
 {
     pendingDeviceAction.init(CoreUtils::sharedSpinLock());
-    auto iStore = internalStore();
-    if (iStore->magic != GATAS::BinaryStore::MAGIC)
+    if (internalStore()->magic != GATAS::BinaryStore::MAGIC)
     {
         GATAS::BinaryStore defaultStore;
         defaultStore.magic = GATAS::BinaryStore::MAGIC;
@@ -45,57 +73,41 @@ GATAS::PostConstruct Config::postConstruct()
         internalStore(defaultStore);
     }
 
-    // Load a configuration in this order
-    // After starting the firmware, just safe a change and set back to false.
-    // after the restart change to the required device (yes, we should improve on this)
-    auto loadDefaultConfig = false; // Only usefull for developers, this ensures the default config is always loaded when set to true
-    if (loadDefaultConfig)
+    const auto retained = storeText(volatileStore);
+    const auto stored = storeText(permanentStore);
+    const auto defaults = string_view(reinterpret_cast<const char *>(defaultConfig));
+    const bool flashValid = validConfig(stored);
+    statistics.persistentStoreSize = flashValid ? stored.size() + 1 : 0;
+    if (validConfig(retained))
     {
-        volatileStore.rewind();
-        volatileStore.write(defaultConfig, strlen((const char *)defaultConfig) + 1);
-        deserializeJson(doc, volatileStore.data());
-        // Don't store here yet, let the user save it for himself first
-        //        serializeToPersistent();
-        statistics.location = DEFAULT;
-        return GATAS::PostConstruct::OK;
-    }
-
-    volatileStore.rewind();
-    permanentStore.rewind();
-    auto error = deserializeJson(doc, volatileStore.data());
-    auto signatureMismatch = doc[SIGNATURE].as<uint32_t>() != GATAS_FLASH_SIGNATURE;
-    if (error || signatureMismatch)
-    {
-        error = deserializeJson(doc, permanentStore.data());
-        signatureMismatch = doc[SIGNATURE].as<uint32_t>() != GATAS_FLASH_SIGNATURE;
-
-        // Still error, load default
-        if (error || signatureMismatch)
-        {
-            volatileStore.rewind();
-            volatileStore.write(defaultConfig, strlen((const char *)defaultConfig) + 1);
-            deserializeJson(doc, volatileStore.data());
-            statistics.location = DEFAULT;
-        }
-        else
-        {
-            statistics.location = PERSISTENT;
-            statistics.persistentStoreSize = strlen((const char *)permanentStore.data()) + 1;
-            serializeToVolatile();
-        }
+        statistics.location = VOLATILE;
+        dirty = retained != (flashValid ? stored : defaults);
+        volatileStore.setWrittenSize(retained.size() + 1);
     }
     else
     {
-        statistics.location = VOLATILE;
-        // The backing RAM survives a watchdog reboot, but the InMemoryStore
-        // write position does not. Re-serialize the validated document so the
-        // store's logical size is restored as well.
-        serializeToVolatile();
+        const auto source = flashValid ? stored : defaults;
+        if (!flashValid && !validConfig(source))
+        {
+            return GATAS::PostConstruct::CONFIG_ERROR;
+        }
+        volatileStore.rewind();
+        if (volatileStore.write(reinterpret_cast<const uint8_t *>(source.data()), source.size() + 1) != source.size() + 1)
+        {
+            return GATAS::PostConstruct::CONFIG_ERROR;
+        }
+        statistics.location = flashValid ? PERSISTENT : DEFAULT;
+        dirty = false;
     }
 
     configMutex = xSemaphoreCreateMutex();
+    return configMutex ? GATAS::PostConstruct::OK : GATAS::PostConstruct::MUTEX_ERROR;
+}
 
-    return GATAS::PostConstruct::OK;
+GATAS::IniDocument Config::document() const
+{
+    const auto size = volatileStore.writtenSize();
+    return GATAS::IniDocument(string_view(reinterpret_cast<const char *>(volatileStore.data()), size ? size - 1 : 0));
 }
 
 void Config::start()
@@ -110,59 +122,29 @@ void Config::getData(etl::string_stream &stream, const etl::string_view fullPath
     {
         return;
     }
-    struct CustomWriter
+    if (fullPath == configurationPath)
     {
-        etl::string_stream &stream;
-        CustomWriter(etl::string_stream &stream_) : stream(stream_) {};
-
-        size_t write(uint8_t c)
-        {
-            stream.str().append(1, (char)c);
-            return 1;
-        }
-
-        size_t write(const uint8_t *buffer, size_t length)
-        {
-            etl::string_view view((const char *)buffer, length);
-            stream << view;
-            return length;
-        }
-    };
-
-    auto [idx, path] = getConfigPath(fullPath);
-
-    // Test for data from configuration, or from the module itself.
-    if (path.size() == 0)
+        stream << storeText(volatileStore);
+    }
+    else if (fullPath == "/api/Config/status.ini")
     {
-        stream << "{";
-        stream << "\"configuration\":\"" << loadLocationToString(statistics.location) << "\"";
-        stream << ",\"pStoreSize\":" << statistics.persistentStoreSize;
-        stream << ",\"gatasId\":" << static_cast<uint32_t>(internalStore()->gatasId);
+        stream << "[status]\nconfiguration=" << loadLocationToString(statistics.location)
+               << "\npStoreSize=" << statistics.persistentStoreSize
+               << "\ngatasId=" << static_cast<uint32_t>(internalStore()->gatasId)
+               << "\ndirty=" << (dirty ? "true" : "false")
 #if GATAS_DEBUG == 1
-        stream << ",\"debug\":true";
+               << "\ndebug=true\n";
 #else
-        stream << ",\"debug\":false";
+               << "\ndebug=false\n";
 #endif
-        stream << "}";
     }
     else
     {
-        auto src = configValueBypath<JsonVariantConst>(path);
-        if (idx.has_value())
+        const auto name = requestSection(fullPath);
+        if (!name.empty())
         {
-            auto array = src.as<JsonArrayConst>();
-            if (array)
-            {
-                src = array[idx.value()];
-            }
-            else
-            {
-                return;
-            }
+            stream << document().sectionText(name);
         }
-
-        CustomWriter writer(stream);
-        serializeJson(src, writer);
     }
 }
 
@@ -173,244 +155,122 @@ bool Config::setData(const etl::string_view data, const etl::string_view fullPat
     {
         return false;
     }
-    auto [idx, path] = getConfigPath(fullPath);
-    bool dataMutated = false;
-    bool requestSucceeded = false;
 
-    auto applyUpdate = [&](auto &&destination)
+    if (fullPath == "/api/Config/SaveBr.json")
     {
-        auto error = deserializeJson(destination, data.cbegin(), data.size());
-
-// STACK on my developer device (RP2040 ) is getting a bit low, so disabled this extra check.
-#if defined(PICO_RP2350)
-        bool capacityOk = measureJson(doc) + 16 <= volatileStore.capacity();
-#else
-        bool capacityOk = true;
+        return saveToFlash();
+    }
+#if GATAS_DEBUG == 1
+    if (fullPath == "/api/Config/EraseBr.json")
+    {
+        if (permanentStore.erase() == 0)
+        {
+            return false;
+        }
+        statistics.persistentStoreSize = 0;
+        return volatileStore.erase() > 0;
+    }
+    if (fullPath == "/api/Config/CompareBr.json")
+    {
+        return persistentMatchesVolatile();
+    }
 #endif
-
-        if (error == DeserializationError::Ok && capacityOk)
-        {
-            return true;
-        }
-
-        // deserializeJson() clears its destination before parsing and can leave
-        // a partial value on failure. The volatile store contains the last
-        // complete configuration, so restore it to keep failed updates atomic.
-        if (deserializeJson(doc, volatileStore.data()) != DeserializationError::Ok)
-        {
-            GATAS_WARN("Failed to restore configuration after invalid JSON");
-        }
-        return false;
-    };
-
-    if (idx.has_value())
+    if (fullPath == "/api/Config/Restart.json" || fullPath == "/api/Config/UsbBoot.json")
     {
-        auto src = configValueBypath<JsonVariant>(path);
-        auto array = src.as<JsonArray>();
-        if (array && idx.value() >= 0 && static_cast<size_t>(idx.value()) < array.size())
+        const auto action = fullPath == "/api/Config/Restart.json" ? GATAS::DeviceAction::Restart : GATAS::DeviceAction::UsbBoot;
+        getBus().receive(GATAS::SystemActionMsg{action});
+        return true;
+    }
+
+    auto update = Configuration::NAME;
+    const auto capacity = volatileStore.capacity();
+    if (fullPath == configurationPath)
+    {
+        if (data.size() >= capacity || !validConfig(data))
         {
-            if (applyUpdate(array[idx.value()]))
-            {
-                dataMutated = true;
-                requestSucceeded = true;
-            }
+            return false;
         }
-        else
-        {
-            GATAS_WARN("Failed to mutate data");
-        }
+        volatileStore.rewind();
+        volatileStore.write(reinterpret_cast<const uint8_t *>(data.data()), data.size());
+        volatileStore.write(0);
     }
     else
     {
-        if (path.size() > 0)
+        const auto name = requestSection(fullPath);
+        if (name.empty() || name == "status" || (name == "General" && !validConfig(data)))
         {
-            if (path.back() == "SaveBr")
-            {
-                requestSucceeded = saveToFlash();
-            }
-            else if (path.back() == "EraseBr")
-            {
-#if GATAS_DEBUG == 1
-                if (permanentStore.erase() > 0)
-                {
-                    statistics.persistentStoreSize = 0;
-                    requestSucceeded = volatileStore.erase() > 0;
-                }
-#endif
-            }
-#if GATAS_DEBUG == 1
-            else if (path.back() == "CompareBr")
-            {
-                requestSucceeded = persistentMatchesVolatile();
-                if (requestSucceeded)
-                {
-                    GATAS_INFO("persistent Matches Volatile");
-                }
-                else
-                {
-                    GATAS_WARN("persistent does not Match Volatile");
-                }
-            }
-#endif
-            // TODO: See if its possible to make something that these two are not in the config
-            else if (path.back() == "Restart")
-            {
-                getBus().receive(GATAS::SystemActionMsg{GATAS::DeviceAction::Restart});
-                requestSucceeded = true;
-            }
-            // Restart the Pico in USB mode so that the user can upload a new firmware
-            else if (path.back() == "UsbBoot")
-            {
-                getBus().receive(GATAS::SystemActionMsg{GATAS::DeviceAction::UsbBoot});
-                requestSucceeded = true;
-            }
-            else
-            {
-                auto destination = configValueBypath<JsonVariant>(path);
-                bool updateApplied = false;
-                if (destination != nullptr)
-                {
-                    updateApplied = applyUpdate(destination);
-                }
-                else
-                {
-                    const auto key = path.back();
-                    path.pop_back();
-
-                    if (path.size() == 0)
-                    {
-                        updateApplied = applyUpdate(doc[const_cast<char *>(key.c_str())]);
-                    }
-                    else
-                    {
-                        auto parent = configValueBypath<JsonVariant>(path);
-                        if (parent != nullptr)
-                        {
-                            updateApplied = applyUpdate(parent[const_cast<char *>(key.c_str())]);
-                        }
-                    }
-                }
-
-                if (updateApplied)
-                {
-                    dataMutated = true;
-                    requestSucceeded = true;
-                }
-            }
+            return false;
+        }
+        GATAS::IniEditor editor(reinterpret_cast<char *>(volatileStore.mutableData()),
+                                storeText(volatileStore).size(), capacity);
+        if (!editor.replaceSection(name, data))
+        {
+            return false;
+        }
+        volatileStore.setWrittenSize(editor.size() + 1);
+        if (!name.starts_with("aircraft.") && name != "config")
+        {
+            update = name;
         }
     }
-
-    if (dataMutated)
-    {
-        doc["config"]["_dirty"] = true;
-        serializeToVolatile();
-
-        // Special-case: If aircraft or config entry was modified, inform all modules that would listen to Configuration::NAME
-        if (path[0] == "aircraft" || path[0] == "config")
-        {
-            getBus().receive(GATAS::ConfigUpdatedMsg{*this, Configuration::NAME});
-        }
-        else
-        {
-            // Inform the module itself
-            getBus().receive(GATAS::ConfigUpdatedMsg{*this, path[0]});
-        }
-    }
-
-    return requestSucceeded;
+    dirty = true;
+    getBus().receive(GATAS::ConfigUpdatedMsg{*this, update});
+    return true;
 }
 
 bool Config::saveToFlash()
 {
-    doc["config"]["_dirty"] = false;
-    // Check both capacities before changing the retained RAM image.
-    const size_t required = measureJson(doc) + 1;
-    if (required > volatileStore.capacity() || required > permanentStore.capacity())
-    {
-        doc["config"]["_dirty"] = true;
-        return false;
-    }
-    serializeToVolatile();
     const bool saved = serializeToPersistent();
-    if (!saved)
-    {
-        doc["config"]["_dirty"] = true;
-        serializeToVolatile();
-    }
+    dirty = !saved;
     getBus().receive(GATAS::ConfigUpdatedMsg{*this, Configuration::NAME});
     return saved;
 }
 
-void Config::serializeToVolatile()
-{
-    volatileStore.rewind();
-    serializeJson(doc, volatileStore);
-    volatileStore.write(0);
-}
-
 bool Config::serializeToPersistent()
 {
-    // One byte operations not yet supported, and arduinoJson wants to do these
-    // It might not work at all due to complexity of flash (no interrupts etc)
-    // So for now we do this from volatileStore
-
-    if (persistentMatchesVolatile())
-    {
-        return true;
-    }
-    permanentStore.rewind();
-    const auto written = permanentStore.write(volatileStore.data(), volatileStore.writtenSize());
-    if (written != volatileStore.writtenSize() || !persistentMatchesVolatile())
+    const auto size = volatileStore.writtenSize();
+    if (size == 0 || size > permanentStore.capacity())
     {
         return false;
     }
-    statistics.persistentStoreSize = volatileStore.writtenSize();
+    if (!persistentMatchesVolatile())
+    {
+        permanentStore.rewind();
+        if (permanentStore.write(volatileStore.data(), size) != size || !persistentMatchesVolatile())
+        {
+            return false;
+        }
+    }
+    statistics.persistentStoreSize = size;
     return true;
 }
 
 bool Config::persistentMatchesVolatile() const
 {
-    const auto volatileSize = volatileStore.writtenSize();
-    return volatileSize > 0 &&
-           volatileSize <= permanentStore.capacity() &&
-           std::memcmp(volatileStore.data(), permanentStore.data(), volatileSize) == 0;
+    const auto size = volatileStore.writtenSize();
+    return size > 0 && size <= permanentStore.capacity() &&
+           std::memcmp(volatileStore.data(), permanentStore.data(), size) == 0;
 }
 
 bool Config::deleteData(const etl::string_view fullPath)
 {
     auto guard = SemaphoreGuard(5000, configMutex);
-    if (!guard)
+    const auto name = requestSection(fullPath);
+    if (!guard || !name.starts_with("aircraft.") ||
+        name.substr(9) == document().section("config").get("aircraftId").value().value_or(""))
     {
         return false;
     }
-    bool dataMutated = false;
-    auto [idx, path] = getConfigPath(fullPath);
-
-    JsonVariant src = configValueBypath<JsonVariant>(path);
-    if (idx.has_value())
+    GATAS::IniEditor editor(reinterpret_cast<char *>(volatileStore.mutableData()),
+                            storeText(volatileStore).size(), volatileStore.capacity());
+    if (!editor.removeSection(name))
     {
-        auto array = src.as<JsonArray>();
-        if (array)
-        {
-            src.remove(idx.value());
-            dataMutated = true;
-        }
+        return false;
     }
-    else
-    {
-        dataMutated = true;
-        auto key = path.back();
-        path.pop_back();
-        src = configValueBypath<JsonVariant>(path);
-        src.remove(key.c_str());
-    }
-
-    if (dataMutated)
-    {
-        doc["config"]["_dirty"] = true;
-        serializeToVolatile();
-    }
-    return dataMutated;
+    volatileStore.setWrittenSize(editor.size() + 1);
+    dirty = true;
+    getBus().receive(GATAS::ConfigUpdatedMsg{*this, Configuration::NAME});
+    return true;
 }
 
 void Config::on_receive_unknown(const etl::imessage &msg)
@@ -418,275 +278,261 @@ void Config::on_receive_unknown(const etl::imessage &msg)
     (void)msg;
 }
 
+namespace
+{
+etl::string_view pathComponent(etl::string_view &path)
+{
+    while (path.starts_with("/"))
+    {
+        path.remove_prefix(1);
+    }
+    const auto slash = path.find('/');
+    const auto result = path.substr(0, slash);
+    path.remove_prefix(slash == string_view::npos ? path.size() : slash + 1);
+    return result;
+}
+
+GATAS::IniView descend(GATAS::IniView view, etl::string_view path)
+{
+    while (!path.empty())
+    {
+        const auto part = pathComponent(path);
+        if (!part.empty())
+        {
+            view = view.get(part);
+        }
+    }
+    return view;
+}
+}
+
+GATAS::IniView Config::valueView(etl::string_view path) const
+{
+    auto section = pathComponent(path);
+    if (section == "signature")
+    {
+        return document().section("General").get("signature");
+    }
+    if (section == "modules")
+    {
+        return document().section("Modules").get("modules");
+    }
+    if (section == "aircraft")
+    {
+        etl::string<127> name("aircraft.");
+        const auto id = pathComponent(path);
+        if (id.empty() || id.size() > name.capacity() - name.size())
+        {
+            return GATAS::IniView({});
+        }
+        name.append(id.begin(), id.end());
+        return descend(document().section(name), path);
+    }
+    return descend(document().section(section), path);
+}
+
 const GATAS::PinTypeMap Config::pinMap(const etl::string_view moduleName, const etl::string_view fallback) const
 {
     GATAS::PinTypeMap map;
-    ccharptr hardware = (ccharptr)doc["hardware"]["type"];
-
-    auto loadPinMap = [&](const etl::string_view name) -> bool
+    const auto hardware = document().section("hardware").get("type").value();
+    if (!hardware)
     {
-        JsonObjectConst moduleConfig = doc[hardware][name];
-        if (moduleConfig.isNull())
+        return map;
+    }
+    const auto board = document().section(*hardware);
+    auto load = [&](etl::string_view name)
+    {
+        const auto module = board.get(name);
+        auto remaining = module.body();
+        while (const auto key = GATAS::IniDocument::nextKey(remaining))
         {
-            return false;
-        }
-
-        for (JsonPairConst kv : moduleConfig)
-        {
-            auto pinType = GATAS::stringToPinType(kv.key().c_str());
-            if (pinType != GATAS::PinType::UNKNOWN)
+            const auto pin = GATAS::stringToPinType(GATAS::ConfigString(*key).c_str());
+            const auto number = module.get<uint8_t>(*key);
+            if (pin != GATAS::PinType::UNKNOWN && number)
             {
-                map[pinType] = kv.value().as<uint8_t>();
+                map[pin] = *number;
             }
         }
-        return true;
+        return module.body().data() != nullptr;
     };
-
-    if (!loadPinMap(moduleName) && !fallback.empty())
+    if (!load(moduleName) && !fallback.empty())
     {
-        loadPinMap(fallback);
+        load(fallback);
     }
-
     return map;
 }
 
 const GATAS::Config::WifiServiceData Config::wifiService() const
 {
-    auto wifi = doc["WifiService"];
-    GATAS::Config::WifiServiceData wifiService;
-
-    GATAS::SsidOrPasswdStr ssid = (ccharptr)wifi["ap"]["ssid"];
-    GATAS::SsidOrPasswdStr password = (ccharptr)wifi["ap"]["password"];
-
+    const auto wifi = document().section("WifiService");
+    const auto ap = wifi.get("ap");
+    GATAS::Config::WifiServiceData settings{};
+    const auto ssid = ap.get("ssid").value().value_or("");
+    const auto password = ap.get("password").value().value_or("");
     if (ssid.size() < 3 || password.size() < 8)
     {
-        // Set default Ssid and passsword if non was found
-        wifiService.ap.ssid = "GATAS";
-        wifiService.ap.password = "12345678";
+        settings.ap.ssid = "GATAS";
+        settings.ap.password = "12345678";
     }
     else
     {
-        wifiService.ap.ssid = ssid;
-        wifiService.ap.password = password;
+        settings.ap.ssid.assign(ssid.begin(), ssid.end());
+        settings.ap.password.assign(password.begin(), password.end());
     }
 
-    // Temporary disabled, this might confuse people
-    wifiService.apDisabled = false; // (bool)wifi["ap"]["disabled"];
-
-    // Set clients usernames and passwords
-    for (auto client : wifi["clients"].as<JsonArrayConst>())
+    for (size_t i = 0; i < settings.clients.capacity(); ++i)
     {
-        if (!wifiService.clients.full())
+        etl::string<16> index;
+        etl::string_stream stream(index);
+        stream << i;
+        const auto client = wifi.get("clients").get(index);
+        const auto clientSsid = client.get("ssid").value();
+        if (!clientSsid)
         {
-            wifiService.clients.emplace_back((ccharptr)client["ssid"], (ccharptr)client["password"]);
+            break;
         }
+        const auto clientPassword = client.get("password").value().value_or("");
+        settings.clients.emplace_back(GATAS::SsidOrPasswdStr(*clientSsid), GATAS::SsidOrPasswdStr(clientPassword));
     }
-
-    return wifiService;
-};
+    return settings;
+}
 
 const GATAS::Config::GaTasConfiguration Config::gaTasConfig() const
 {
-    ccharptr aircraftId = (ccharptr)doc["config"]["aircraftId"];
-    JsonObjectConst aircraftConfig = doc["aircraft"][aircraftId];
-
-    // Default if no aircraft config was found
-    if (aircraftConfig.isNull())
+    const auto ini = document();
+    const auto selected = ini.section("config").get("aircraftId").value().value_or("");
+    GATAS::Config::GaTasConfiguration settings{};
+    settings.conspicuity.category = GATAS::AircraftCategory::LIGHT;
+    settings.conspicuity.addressType = GATAS::AddressType::ADSL;
+    auto remaining = storeText(volatileStore);
+    while (const auto section = GATAS::IniDocument::nextSection(remaining))
     {
-        return {
-            .conspicuity = {
-                .icaoAddress = 0,
-                .category = GATAS::AircraftCategory::LIGHT,
-                .addressType = GATAS::AddressType::ADSL,
-                .stealth = false,
-                .noTrack = false,
-                .groundStation = false,
-                .heightAboveGps = 0},
-            .protocols = {},
-            .allIcaoAddresses = {}};
-    }
-
-    etl::vector<GATAS::ProtocolConfig, GATAS::RADIO_PROTOCOLS.size()> protocols;
-    auto appendProtocol = [&](GATAS::ConspicuityProtocol protocol, GATAS::ProtocolMode mode)
-    {
-        if (GATAS::radioProtocolIndex(protocol) >= GATAS::RADIO_PROTOCOLS.size() || protocols.full())
-        {
-            return;
-        }
-
-        if (protocol == GATAS::ConspicuityProtocol::ADSB)
-        {
-            if (mode != GATAS::ProtocolMode::TX)
-            {
-                protocols.push_back({protocol, GATAS::ProtocolMode::RX});
-            }
-            return;
-        }
-
-        protocols.push_back({protocol, mode});
-
-        // Legacy configs expect ADSL to enable the header protocol as well.
-        if (protocol == GATAS::ConspicuityProtocol::ADSL_M_BAND && !protocols.full())
-        {
-            protocols.push_back({GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR, mode});
-        }
-    };
-
-    for (JsonVariantConst protocol : aircraftConfig["protocols"].as<JsonArrayConst>())
-    {
-        if (protocol.is<const char *>())
-        {
-            // Backwards compatibility: old format is an array of protocol names.
-            appendProtocol(GATAS::stringToConspicuityProtocol(protocol.as<const char *>()), GATAS::ProtocolMode::RX_TX);
-            continue;
-        }
-
-        if (!protocol.is<JsonObjectConst>())
+        if (!section->name.starts_with("aircraft."))
         {
             continue;
         }
-
-        for (JsonPairConst protocolEntry : protocol.as<JsonObjectConst>())
+        const auto address = section->values.get<uint32_t>("address").value_or(0);
+        if (!settings.allIcaoAddresses.full())
         {
-            auto protocol = GATAS::stringToConspicuityProtocol(protocolEntry.key().c_str());
-            GATAS::ProtocolMode mode = GATAS::ProtocolMode::RX_TX;
-            JsonObjectConst protocolConfig = protocolEntry.value().as<JsonObjectConst>();
-            if (!protocolConfig.isNull())
+            settings.allIcaoAddresses.push_back(address);
+        }
+        if (section->name.substr(9) != selected)
+        {
+            continue;
+        }
+        const auto aircraft = section->values;
+        auto &conspicuity = settings.conspicuity;
+        conspicuity.icaoAddress = address;
+        conspicuity.category = BinaryMessages::mapAircraftCategoryToType(aircraft.get("category").value().value_or(""));
+        conspicuity.addressType = GATAS::stringToAddressType(GATAS::ConfigString(aircraft.get("addressType").value().value_or("")).c_str());
+        conspicuity.stealth = aircraft.get<bool>("stealth").value_or(false);
+        conspicuity.noTrack = aircraft.get<bool>("noTrack").value_or(false);
+        conspicuity.groundStation = aircraft.get<bool>("groundStation").value_or(false);
+        conspicuity.heightAboveGps = conspicuity.groundStation ? etl::clamp(aircraft.get<int>("heightAboveGps").value_or(0), 0, 1500) : 0;
+        settings.privacy = aircraft.get<bool>("privacy").value_or(false);
+
+        for (size_t i = 0; i < GATAS::RADIO_PROTOCOLS.size() && !settings.protocols.full(); ++i)
+        {
+            etl::string<16> prefix;
+            etl::string_stream stream(prefix);
+            stream << "protocols." << i << ".";
+            auto fields = aircraft.body();
+            while (const auto key = GATAS::IniDocument::nextKey(fields))
             {
-                auto modeStr = protocolConfig["mode"].as<const char *>();
-                if (modeStr != nullptr)
+                if (!key->starts_with(prefix) || !key->ends_with(".mode") || key->size() <= prefix.size() + 5)
                 {
-                    mode = GATAS::stringToProtocolMode(modeStr);
+                    continue;
                 }
+                const GATAS::ConfigString protocolName(key->substr(prefix.size(), key->size() - prefix.size() - 5));
+                const auto protocol = GATAS::stringToConspicuityProtocol(protocolName.c_str());
+                const GATAS::ConfigString modeName(aircraft.get(*key).value().value_or("RT"));
+                auto mode = GATAS::stringToProtocolMode(modeName.c_str());
+                if (GATAS::radioProtocolIndex(protocol) < GATAS::RADIO_PROTOCOLS.size() &&
+                    (protocol != GATAS::ConspicuityProtocol::ADSB || mode != GATAS::ProtocolMode::TX))
+                {
+                    if (protocol == GATAS::ConspicuityProtocol::ADSB)
+                    {
+                        mode = GATAS::ProtocolMode::RX;
+                    }
+                    settings.protocols.push_back({protocol, mode});
+                    if (protocol == GATAS::ConspicuityProtocol::ADSL_M_BAND && !settings.protocols.full())
+                    {
+                        settings.protocols.push_back({GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR, mode});
+                    }
+                }
+                break;
             }
-
-            appendProtocol(protocol, mode);
         }
     }
-
-    etl::vector<uint32_t, GATAS::MAX_AIRCRAFT_CONFIG> allIcaoAddresses;
-    auto aircrafts = doc["aircraft"];
-    for (JsonPairConst kv : aircrafts.as<JsonObjectConst>())
-    {
-        if (!allIcaoAddresses.full())
-        {
-            uint32_t address = kv.value()["address"];
-            allIcaoAddresses.push_back(address);
-        }
-    }
-
-    bool groundStation = aircraftConfig["groundStation"];
-    int16_t hag = etl::clamp(static_cast<int16_t>(aircraftConfig["heightAboveGps"]), static_cast<int16_t>(0), static_cast<int16_t>(1500));
-    return {
-        .conspicuity = {
-            .icaoAddress = aircraftConfig["address"],
-            .category = BinaryMessages::mapAircraftCategoryToType((ccharptr)aircraftConfig["category"]),
-            .addressType = GATAS::stringToAddressType((ccharptr)aircraftConfig["addressType"]),
-            .stealth = aircraftConfig["stealth"],
-            .noTrack = aircraftConfig["noTrack"],
-            .groundStation = groundStation,
-            .heightAboveGps = groundStation ? hag : static_cast<int16_t>(0),
-        },
-        .protocols = protocols,
-        .allIcaoAddresses = allIcaoAddresses,
-        .privacy = aircraftConfig["privacy"]};
-};
+    return settings;
+}
 
 bool Config::isModuleEnabled(const etl::string_view moduleName) const
 {
-    using Token = etl::optional<etl::string_view>;
-    Token token;
-    etl::string_view view = doc["modules"].as<const char *>();
-    while ((token = etl::get_token(view, ",", token, true)))
+    etl::optional<etl::string_view> token;
+    const auto modules = document().section("Modules").get("modules").value().value_or("");
+    while ((token = etl::get_token(modules, ",", token, true)))
     {
-        if (token.value() == moduleName)
+        if (*token == moduleName)
         {
             return true;
         }
     }
     return false;
-};
+}
 
 bool Config::isDirty() const
 {
-    return valueByPath(0, "config", "_dirty") != 0;
+    return dirty;
 }
 
-int Config::valueByPath(int defaultValue, const etl::string_view pathToValue, const etl::string_view key) const
+int Config::valueByPath(int defaultValue, const etl::string_view path, const etl::string_view key) const
 {
-    auto path = CoreUtils::parsePath(pathToValue, key);
-    auto src = configValueBypath<JsonVariantConst>(path);
-
-    if (src.isNull())
+    if (path == "config" && key == "_dirty")
     {
+        return dirty;
+    }
+    constexpr etl::string_view udpPortsPath = "GDLoverUDP/defaultPorts/";
+    constexpr etl::string_view udpPortsKey = "defaultPorts/";
+    if ((path == "GDLoverUDP" && key.starts_with(udpPortsKey)) ||
+        (key.empty() && path.starts_with(udpPortsPath)))
+    {
+        const auto indexText = key.empty() ? path.substr(udpPortsPath.size()) : key.substr(udpPortsKey.size());
+        const auto index = etl::to_arithmetic<size_t>(indexText);
+        if (index)
+        {
+            const auto ports = document().section("GDLoverUDP").get("defaultPorts").value().value_or("");
+            etl::optional<etl::string_view> port;
+            for (size_t i = 0; (port = etl::get_token(ports, ",", port, true)); ++i)
+            {
+                if (i == index.value())
+                {
+                    const auto value = etl::to_arithmetic<int>(*port);
+                    return value ? value.value() : defaultValue;
+                }
+            }
+        }
         return defaultValue;
     }
-    else
-    {
-        return src.as<int>();
-    }
+    return descend(valueView(path), key).as<int>().value_or(defaultValue);
 }
 
-float Config::floatValueByPath(float defaultValue, const etl::string_view pathToValue, const etl::string_view key) const
+float Config::floatValueByPath(float defaultValue, const etl::string_view path, const etl::string_view key) const
 {
-    const auto path = CoreUtils::parsePath(pathToValue, key);
-    const auto src = configValueBypath<JsonVariantConst>(path);
-
-    if (src.isNull())
-    {
-        return defaultValue;
-    }
-
-    if (src.is<float>())
-    {
-        const float value = src.as<float>();
-        return std::isfinite(value) ? value : defaultValue;
-    }
-
-    const char *text = src.as<const char *>();
-    if (text != nullptr)
-    {
-        const auto value = etl::to_arithmetic<float>(etl::string_view(text));
-        return value && std::isfinite(value.value()) ? value.value() : defaultValue;
-    }
-
-    return defaultValue;
+    return descend(valueView(path), key).as<float>().value_or(defaultValue);
 }
 
-const GATAS::ConfigString Config::strValueByPath(const etl::string_view defaultValue, const etl::string_view pathToValue, const etl::string_view key) const
+const GATAS::ConfigString Config::strValueByPath(const etl::string_view defaultValue, const etl::string_view path, const etl::string_view key) const
 {
-    auto path = CoreUtils::parsePath(pathToValue, key);
-    auto src = configValueBypath<JsonVariantConst>(path);
+    return GATAS::ConfigString(descend(valueView(path), key).value().value_or(etl::string_view(defaultValue)));
+}
 
-    if (src.isNull())
-    {
-        return GATAS::ConfigString(defaultValue);
-    }
-    else
-    {
-        auto string = src.as<const char *>();
-        return GATAS::ConfigString(string);
-    }
-};
-
-const GATAS::Config::IpPort Config::ipPortBypath(const etl::string_view pathToValue, const etl::string_view key) const
+const GATAS::Config::IpPort Config::ipPortBypath(const etl::string_view path, const etl::string_view key) const
 {
-    auto path = CoreUtils::parsePath(pathToValue, key);
-    auto src = configValueBypath<JsonVariantConst>(path);
-
-    if (src.isNull())
-    {
-        return GATAS::Config::IpPort{0xffffffffUL, 0};
-    }
-    else
-    {
-        auto ipStr = src["ip"].as<const char *>();
-        auto ip = parseIpv4String(ipStr);
-        auto port = src["port"].as<uint16_t>();
-        return GATAS::Config::IpPort{
-            ip,
-            port};
-    }
+    const auto entry = descend(valueView(path), key);
+    const auto ip = parseIpv4String(entry.get("ip").value().value_or(""));
+    const auto port = entry.get<uint16_t>("port").value_or(0);
+    return {ip, port};
 }
 
 const GATAS::BinaryStore *Config::internalStore() const
@@ -701,45 +547,57 @@ void Config::internalStore(const GATAS::BinaryStore &store)
 
 GATAS::CallSign Config::getCallSignFromHex(uint32_t transponderHex) const
 {
-    auto aircrafts = doc["aircraft"];
-    for (JsonPairConst kv : aircrafts.as<JsonObjectConst>())
+    auto remaining = storeText(volatileStore);
+    while (const auto section = GATAS::IniDocument::nextSection(remaining))
     {
-        uint32_t address = kv.value()["address"];
-        if (transponderHex == address)
+        if (section->name.starts_with("aircraft.") && section->values.get<uint32_t>("address") == transponderHex)
         {
-            return kv.value()["callSign"].as<const char *>();
+            return GATAS::CallSign(section->values.get("callSign").value().value_or(""));
         }
     }
-
     return "";
 }
 
-void Config::setValueBypath(const etl::string_view pathToValue, etl::string_view value)
+bool Config::setValueBypath(etl::string_view path, etl::string_view value)
 {
-    auto path = CoreUtils::parsePath(pathToValue, "");
-    auto src = configValueBypath<JsonVariant>(path);
-    src.set(value);
-    doc["config"]["_dirty"] = true;
+    const auto section = pathComponent(path);
+    GATAS::IniEditor editor(reinterpret_cast<char *>(volatileStore.mutableData()),
+                            storeText(volatileStore).size(),
+                            volatileStore.capacity());
+    if (!editor.set(section, path, value))
+    {
+        return false;
+    }
+    volatileStore.setWrittenSize(editor.size() + 1);
+    dirty = true;
+    return true;
 }
 
-void Config::setValueBypath(const etl::string_view pathToValue, uint64_t value)
+bool Config::setValueBypath(etl::string_view path, uint64_t value)
 {
-    auto path = CoreUtils::parsePath(pathToValue, "");
-    auto src = configValueBypath<JsonVariant>(path);
-    src.set(value);
-    doc["config"]["_dirty"] = true;
+    etl::string<20> text;
+    etl::string_stream stream(text);
+    stream << value;
+    return setValueBypath(path, etl::string_view(text));
 }
 
 void Config::on_receive(const GATAS::SelectAircraftRequestMsg &msg)
 {
     if (auto guard = SemaphoreGuard(5000, configMutex))
     {
-        const auto callSign = getCallSignFromHex(msg.icaoAddress);
-        if (!callSign.empty() && gaTasConfig().conspicuity.icaoAddress != msg.icaoAddress)
+        auto remaining = storeText(volatileStore);
+        while (const auto section = GATAS::IniDocument::nextSection(remaining))
         {
-            setValueBypath("config/aircraftId", callSign);
-            serializeToVolatile();
-            getBus().receive(GATAS::ConfigUpdatedMsg{*this, Configuration::NAME});
+            if (section->name.starts_with("aircraft.") && section->values.get<uint32_t>("address") == msg.icaoAddress)
+            {
+                const auto current = document().section("config").get("aircraftId").value();
+                const GATAS::ConfigString selected(section->name.substr(9));
+                if (current != etl::string_view(selected) && setValueBypath("config/aircraftId", selected))
+                {
+                    getBus().receive(GATAS::ConfigUpdatedMsg{*this, Configuration::NAME});
+                }
+                break;
+            }
         }
     }
 }

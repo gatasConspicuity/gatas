@@ -39,7 +39,7 @@ def test_foreflight_advertisement_starts_gdl90_udp_stream(
     api: DeviceApi,
     device_url: str,
 ) -> None:
-    configured_modules = api.get("/api/Config/modules.json")
+    configured_modules = api.get_section("Modules")["modules"]
     assert isinstance(configured_modules, str)
     enabled_modules = {name.strip() for name in configured_modules.split(",")}
     required_modules = {"GDLoverUDP", "Gdl90Service"}

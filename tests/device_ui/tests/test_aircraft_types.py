@@ -59,7 +59,7 @@ def test_aircraft_type_preserves_complete_record(
         ui.modify_selected(expected)
         time.sleep(DEVICE_SETTLE_SECONDS)
 
-        assert api.get(f"/api/Config/aircraft/{temporary_aircraft['callSign']}.json") == expected
+        assert api.get_aircraft(temporary_aircraft['callSign']) == expected
 
     # Give the device time to finish background configuration work before the
     # fixture deletes the aircraft and restores the original active aircraft.

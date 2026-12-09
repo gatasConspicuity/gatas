@@ -9,7 +9,9 @@ class ActionButtons extends El {
             erasingBr: false,
             changeHwDlg: false,
             startApDlg: false,
-            apStarted: false
+            apStarted: false,
+            configTransferPending: false,
+            configTransferStatus: ""
         });
     }
 
@@ -25,6 +27,39 @@ class ActionButtons extends El {
         } finally {
             this.state.erasingBr = false;
             this.state.eraseBrDlg = false;
+        }
+    }
+
+    async _downloadConfiguration() {
+        this.state.configTransferPending = true;
+        this.state.configTransferStatus = "";
+        try {
+            const text = await store.downloadConfig();
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+            link.download = "gatas_config.ini";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        } catch (error) {
+            this.state.configTransferStatus = error.message;
+        } finally {
+            this.state.configTransferPending = false;
+        }
+    }
+
+    async _uploadConfiguration(event) {
+        const file = event.target.files[0];
+        event.target.value = "";
+        if (!file) return;
+        this.state.configTransferPending = true;
+        this.state.configTransferStatus = "";
+        try {
+            await store.uploadConfig(await file.text());
+            this.state.configTransferStatus = "Configuration loaded. Use Save to keep it after power off.";
+        } catch (error) {
+            this.state.configTransferStatus = error.message;
+        } finally {
+            this.state.configTransferPending = false;
         }
     }
 
@@ -220,6 +255,11 @@ class ActionButtons extends El {
           <p>Maintenance and connectivity controls for this GATAS device.</p>
         </header>
         <div class="action-grid">
+          <div><button class="secondary" onclick=${this._downloadConfiguration} ${this.state.configTransferPending ? "disabled" : ""}>Download configuration</button></div>
+          <div><label>Upload configuration
+            <input type="file" accept=".ini,text/plain" onchange=${this._uploadConfiguration} ${this.state.configTransferPending ? "disabled" : ""}/>
+          </label></div>
+          ${this.state.configTransferStatus ? html`<p role="status">${this.state.configTransferStatus}</p>` : ""}
           <div>${this._restartButton(html)}</div>
           <div>${this._usbBootButton(html)}</div>
           <div>${this._changeHwButton(html)}</div>

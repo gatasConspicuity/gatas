@@ -8,7 +8,7 @@ from pages.api_client import DeviceApi
 
 
 def test_gatas_connect_provides_adsb_or_mlat_traffic_to_aircraft_tracker(api: DeviceApi) -> None:
-    configured_modules = api.get("/api/Config/modules.json")
+    configured_modules = api.get_section("Modules")["modules"]
     assert isinstance(configured_modules, str)
 
     enabled_modules = {name.strip() for name in configured_modules.split(",")}

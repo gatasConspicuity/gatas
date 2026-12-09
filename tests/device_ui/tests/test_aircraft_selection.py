@@ -18,7 +18,7 @@ def test_reload_displays_configured_aircraft(
     configured_callsign = original_general_config["aircraftId"]
     temporary_callsign = temporary_aircraft["callSign"]
     assert configured_callsign != temporary_callsign
-    assert api.get("/api/Config/config.json")["aircraftId"] == configured_callsign
+    assert api.get_section("config")["aircraftId"] == configured_callsign
 
     ui = AircraftPage(page, device_url)
     ui.open()

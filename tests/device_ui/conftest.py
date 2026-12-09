@@ -71,7 +71,7 @@ def temporary_callsign() -> str:
 
 @pytest.fixture
 def original_general_config(api: DeviceApi) -> dict:
-    return api.get("/api/Config/config.json")
+    return {**api.get_section("config"), "_dirty": api.get_section("status")["dirty"]}
 
 
 @pytest.fixture
@@ -85,13 +85,14 @@ def temporary_aircraft(
         "category": "Light",
         "addressType": "OGN",
         "address": 0x123456,
+        "privacy": False,
         "noTrack": False,
         "groundStation": False,
         "heightAboveGps": 0,
         "protocols": [],
     }
-    assert api.get(f"/api/Config/aircraft/{temporary_callsign}.json") is None
-    api.post(f"/api/Config/aircraft/{temporary_callsign}.json", aircraft)
+    assert api.get_aircraft(temporary_callsign) is None
+    api.set_aircraft(temporary_callsign, aircraft)
     assert api.wait_for_aircraft(temporary_callsign, timeout=5) == aircraft
 
     yield aircraft
@@ -99,14 +100,14 @@ def temporary_aircraft(
     # Move the active selection away from the temporary record before deleting
     # it. Deleting the selected record first can leave the device configuration
     # pointing at a missing aircraft and contaminate every later test.
-    api.post("/api/Config/config.json", original_general_config)
+    api.set_section("config", original_general_config)
     assert api.wait_for_active_aircraft(original_general_config["aircraftId"])
     api.delete_aircraft(temporary_callsign)
     if not original_general_config.get("_dirty", True):
         api.save()
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        if api.get(f"/api/Config/aircraft/{temporary_callsign}.json") is None:
+        if api.get_aircraft(temporary_callsign) is None:
             break
         time.sleep(0.1)
     else:

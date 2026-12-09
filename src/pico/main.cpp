@@ -1,6 +1,6 @@
 #include "main.h"
-#include "generated/build_time.hpp"
-#include "generated/default_config.hpp"
+#include <generated/build_time.hpp>
+#include <generated/default_config.hpp>
 
 /* System. */
 #include <stdio.h>
@@ -233,7 +233,8 @@ BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configurat
     return nullptr; // Unknown name
 }
 
-constexpr size_t VOL_DATA_SIZE = 4096;
+constexpr size_t VOL_DATA_SIZE = GATAS::CONFIG_TEXT_CAPACITY;
+static_assert(DEFAULT_GATAS_CONFIG_SIZE <= VOL_DATA_SIZE);
 uint8_t __uninitialized_ram(store[VOL_DATA_SIZE]);
 static InMemoryStore volatileStore{VOL_DATA_SIZE, store};
 
@@ -683,7 +684,7 @@ void vLaunch(void)
 
     // Load all the modules
     TaskHandle_t task;
-    if (xTaskCreate(loadModules, "LoadModulesTask", configMINIMAL_STACK_SIZE + 768, NULL, tskIDLE_PRIORITY, &task) != pdPASS)
+    if (xTaskCreate(loadModules, "LoadModulesTask", configMINIMAL_STACK_SIZE + 1280, NULL, tskIDLE_PRIORITY, &task) != pdPASS)
     {
         panic("Failed to create module loader task");
     }

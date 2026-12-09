@@ -16,7 +16,7 @@ add_definitions(-DGATAS_FLASH_SIGNATURE=250801)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
-configure_file(test.json test.json COPYONLY)
+configure_file(test.ini test.ini COPYONLY)
 
 # Pull in the Catch2 framework.
 FetchContent_Declare(
@@ -33,12 +33,7 @@ include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../../../lib/utils")
 # Add vendor modules
 if(${CMAKE_SOURCE_DIR} STREQUAL ${PROJECT_SOURCE_DIR})
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../vendor/etl etlcpp)
-  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../vendor/ArduinoJson ArduinoJson)
 endif()
-
-add_executable(jsonallocator_test jsonallocator_test.cpp)
-target_link_libraries(jsonallocator_test PRIVATE Catch2WithMain ArduinoJson)
-add_test(NAME jsonallocator_test COMMAND jsonallocator_test)
 
 # These examples use the standard separate compilation
 set( SOURCES_IDIOMATIC_EXAMPLES
@@ -55,6 +50,7 @@ set( ACE_SOURCE_FILES
         ../../utils/ace/src/moreutils.cpp
         ../../utils/ace/src/cobs.cpp
         ../ace/src/config.cpp
+        ../ace/src/inidocument.cpp
         ../../idle/ace/src/idle.cpp
         ../../gatasconnect/ace/src/gatasconnect.cpp
 )
@@ -82,7 +78,6 @@ foreach( name ${ALL_EXAMPLE_TARGETS} )
       ${name}
       Catch2WithMain
       etl
-      ArduinoJson
 )
 endforeach()
 

@@ -32,5 +32,5 @@ def test_official_transponder_preserves_complete_record(
     assert api.wait_for_active_aircraft(temporary_aircraft["callSign"])
     ui.modify_selected(expected)
 
-    assert api.get(f"/api/Config/aircraft/{temporary_aircraft['callSign']}.json") == expected
+    assert api.get_aircraft(temporary_aircraft['callSign']) == expected
 

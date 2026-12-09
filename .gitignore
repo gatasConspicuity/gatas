@@ -41,5 +41,6 @@ gatas_local_config.json
 .history/
 *.iml
 __pycache__/
-/src/pico/gatas_default_config.ini
 /docker-compose.yml
+
+/src/pico/gatas_local_config.ini

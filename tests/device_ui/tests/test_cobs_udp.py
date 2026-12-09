@@ -16,7 +16,7 @@ OBSERVATION_SECONDS = 15
 
 
 def test_gatas_connect_udp_cobs(api: DeviceApi, device_url: str) -> None:
-    modules = api.get("/api/Config/modules.json")
+    modules = api.get_section("Modules")["modules"]
     assert isinstance(modules, str)
     missing = {"GatasConnect", "GatasConnectUDP"} - {name.strip() for name in modules.split(",")}
     if missing:
@@ -29,8 +29,8 @@ def test_gatas_connect_udp_cobs(api: DeviceApi, device_url: str) -> None:
         route.connect((device_ip, GATAS_CONNECT_PORT))
         local_ip = route.getsockname()[0]
 
-    config_path = "/api/Config/GatasConnectUDP.json"
-    original = api.get(config_path)
+    config_section = "GatasConnectUDP"
+    original = api.get_section(config_section)
     assert isinstance(original, dict) and isinstance(original.get("gatasServer"), dict)
     updated = {**original, "gatasServer": {**original["gatasServer"], "ip": local_ip}}
     counts: Counter[int] = Counter()
@@ -38,7 +38,7 @@ def test_gatas_connect_udp_cobs(api: DeviceApi, device_url: str) -> None:
         listener.bind((local_ip, GATAS_CONNECT_PORT))
         listener.settimeout(0.5)
         try:
-            api.post(config_path, updated)
+            api.set_section(config_section, updated)
             deadline = time.monotonic() + OBSERVATION_SECONDS
             while time.monotonic() < deadline:
                 try:
@@ -59,7 +59,7 @@ def test_gatas_connect_udp_cobs(api: DeviceApi, device_url: str) -> None:
                 assert payload, "COBS frame decoded to an empty payload"
                 counts[payload[0]] += 1
         finally:
-            api.post(config_path, original)
+            api.set_section(config_section, original)
 
     print(f"\nObserved GatasConnect UDP messages on {local_ip}:{GATAS_CONNECT_PORT}:")
     for message_type, count in sorted(counts.items()):

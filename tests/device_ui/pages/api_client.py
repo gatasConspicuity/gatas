@@ -7,6 +7,68 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
+def section_fields(text: str) -> dict | None:
+    if not text:
+        return None
+    fields: dict[str, Any] = {}
+    for raw in text.splitlines():
+        line = raw.strip(" \t")
+        if not line or line[0] in "[#;":
+            continue
+        key, value = (part.strip(" \t") for part in line.split("=", 1))
+        parts = key.split(".")
+        leaf = parts.pop()
+        target = fields
+        for part in parts:
+            target = target.setdefault(part, {})
+        if leaf in ("clients", "ips", "protocols") and not value:
+            target[leaf] = []
+        elif leaf == "defaultPorts":
+            target[leaf] = [int(port) for port in value.split(",")] if value else []
+        elif len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            target[leaf] = value[1:-1]
+        elif leaf in ("aircraftId", "callSign", "category", "addressType", "type", "pilotname",
+                      "ssid", "password", "ip", "localName", "pinCode", "ntpServer", "modules", "mode"):
+            target[leaf] = value
+        else:
+            try:
+                target[leaf] = json.loads(value)
+            except ValueError:
+                target[leaf] = value
+    for name in ("clients", "ips", "protocols"):
+        records = fields.get(name)
+        if isinstance(records, dict):
+            fields[name] = [records[index] for index in sorted(records, key=int)]
+    return fields
+
+
+def section_body(name: str, values: dict) -> str:
+    lines = [f"[{name}]"]
+
+    def append(key, value):
+        if isinstance(value, dict):
+            for field, entry in value.items():
+                append(f"{key}.{field}", entry)
+        elif isinstance(value, list) and key != "defaultPorts" and value:
+            for index, entry in enumerate(value):
+                append(f"{key}.{index}", entry)
+        else:
+            if isinstance(value, list):
+                value = ",".join(map(str, value))
+            elif isinstance(value, bool):
+                value = "true" if value else "false"
+            elif not isinstance(value, str):
+                value = str(value)
+            if value != value.strip(" \t") or (value.startswith('"') and value.endswith('"')):
+                value = '"' + value + '"'
+            lines.append(f"{key}={value}")
+
+    for key, value in values.items():
+        if key != "_dirty":
+            append(key, value)
+    return "\n".join(lines) + "\n"
+
+
 class DeviceApiError(RuntimeError):
     def __init__(self, status: int | None, body: str, path: str) -> None:
         super().__init__(f"device request failed: status={status} path={path} body={body!r}")
@@ -27,14 +89,15 @@ class DeviceApi:
         payload: Any | None = None,
         headers: dict[str, str] | None = None,
     ) -> Any:
-        request_headers = {"Accept": "application/json"}
+        ini = path.endswith(".ini")
+        request_headers = {"Accept": "text/plain" if ini else "application/json"}
         if headers:
             request_headers.update(headers)
 
         body = None
         if payload is not None:
-            body = json.dumps(payload, separators=(",", ":")).encode()
-            request_headers["Content-Type"] = "application/json"
+            body = payload.encode() if ini else json.dumps(payload, separators=(",", ":")).encode()
+            request_headers["Content-Type"] = "text/plain; charset=utf-8" if ini else "application/json"
 
         request = Request(
             f"{self.base_url}{path}",
@@ -51,7 +114,7 @@ class DeviceApi:
         except URLError as error:
             raise DeviceApiError(None, str(error.reason), path) from error
 
-        return json.loads(content) if content else None
+        return content if ini else json.loads(content) if content else None
 
     def get(self, path: str) -> Any:
         return self.request("GET", path)
@@ -59,11 +122,23 @@ class DeviceApi:
     def post(self, path: str, payload: Any) -> Any:
         return self.request("POST", path, payload)
 
+    def get_section(self, name: str) -> dict | None:
+        return section_fields(self.get(f"/api/Config/{name}.ini"))
+
+    def set_section(self, name: str, fields: dict) -> None:
+        self.post(f"/api/Config/{name}.ini", section_body(name, fields))
+
+    def get_aircraft(self, callsign: str) -> dict | None:
+        return self.get_section(f"aircraft.{callsign}")
+
+    def set_aircraft(self, callsign: str, fields: dict) -> None:
+        self.set_section(f"aircraft.{callsign}", fields)
+
     def delete_aircraft(self, callsign: str) -> Any:
         return self.request(
             "POST",
-            f"/api/Config/aircraft/{callsign}.json",
-            {},
+            f"/api/Config/aircraft.{callsign}.ini",
+            "delete",
             {"X-Method": "DELETE"},
         )
 
@@ -91,7 +166,7 @@ class DeviceApi:
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             try:
-                value = self.get("/api/Config.json")
+                value = self.get_section("status")
                 if isinstance(value, dict):
                     return value
             except DeviceApiError as error:
@@ -102,7 +177,7 @@ class DeviceApi:
     def wait_for_aircraft(self, callsign: str, timeout: float = 5) -> dict | None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            value = self.get(f"/api/Config/aircraft/{callsign}.json")
+            value = self.get_aircraft(callsign)
             if isinstance(value, dict):
                 return value
             time.sleep(0.1)
@@ -111,7 +186,7 @@ class DeviceApi:
     def wait_for_active_aircraft(self, callsign: str, timeout: float = 5) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            config = self.get("/api/Config/config.json")
+            config = self.get_section("config")
             if config.get("aircraftId") == callsign:
                 return True
             time.sleep(0.1)

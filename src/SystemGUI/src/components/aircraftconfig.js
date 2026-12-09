@@ -233,7 +233,7 @@ class AircraftConfig extends El {
 
   _fetchData() {
     if (this.selected) {
-      return store.fetch(`/api/Config/aircraft/${this.selected}.json`).catch((e) => {
+      return store.getSection(`aircraft.${this.selected}`).catch((e) => {
         Object.assign(this.state.aircraft, {});
       });
     } else {
