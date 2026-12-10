@@ -6,6 +6,68 @@ const arrayFields = new Set(["clients", "ips", "protocols"]);
 const reservedFields = new Set(["__proto__", "constructor", "prototype"]);
 const trim = value => value.replace(/^[ \t]+|[ \t]+$/g, "");
 
+export function compactConfig(text) {
+  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join("\n");
+}
+
+export function formatConfig(text) {
+  const formatted = [];
+  for (const line of compactConfig(text).split("\n")) {
+    if (/^\[[^\]\r\n]+\]$/.test(line) && formatted.length) formatted.push("");
+    formatted.push(line);
+  }
+  return formatted.join("\n");
+}
+
+function configSections(text) {
+  const sections = [];
+  let pending = [];
+  let current;
+
+  for (const line of compactConfig(text).split("\n").filter(Boolean)) {
+    const header = /^\[([^\]\r\n]+)\]$/.exec(line);
+    if (header) {
+      if (current) sections.push(current);
+      current = { name: header[1], lines: [...pending, line] };
+      pending = [];
+    } else if (line.startsWith("#") || line.startsWith(";")) {
+      pending.push(line);
+    } else if (current) {
+      current.lines.push(...pending, line);
+      pending = [];
+    } else {
+      pending.push(line);
+    }
+  }
+
+  if (current) {
+    current.lines.push(...pending);
+    sections.push(current);
+  } else if (pending.length) {
+    sections.push({ name: "", lines: pending });
+  }
+  return sections;
+}
+
+export function splitConfig(text, hardwareTypes = []) {
+  const hardware = [];
+  const software = [];
+  let hardwareBlock = false;
+  const boardPrefixes = hardwareTypes.filter(type => type && type !== "-").map(type => `${type}.`);
+
+  for (const section of configSections(text)) {
+    if (section.lines.some(line => /^#\s*HARDWARE\s*$/i.test(line))) hardwareBlock = true;
+    if (section.lines.some(line => /^#\s*SOFTWARE\s*$/i.test(line))) hardwareBlock = false;
+    const isHardware = section.name === "hardware" || boardPrefixes.some(prefix => section.name.startsWith(prefix)) || hardwareBlock;
+    (isHardware ? hardware : software).push(...section.lines);
+  }
+
+  return {
+    hardware: formatConfig(hardware.join("\n")),
+    software: formatConfig(software.join("\n")),
+  };
+}
+
 function scalar(key, raw) {
   if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
     return raw.slice(1, -1);
