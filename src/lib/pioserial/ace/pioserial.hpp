@@ -75,9 +75,9 @@ private:
     bool enableRx();
     void disableRx();
 public:
-    PioSerial(const GATAS::PinTypeMap &pins, uint32_t baudrate_, CallBackFunction callback_) :
-        rxPin(CoreUtils::pinValue(pins, GATAS::PinType::RX)),
-        txPin(CoreUtils::pinValue(pins, GATAS::PinType::TX)),
+    PioSerial(uint8_t rx, uint8_t tx, uint32_t baudrate_, CallBackFunction callback_) :
+        rxPin(rx),
+        txPin(tx),
         baudrate(baudrate_),
         rxPio(nullptr),
         rxSmIndx(UINT8_MAX),

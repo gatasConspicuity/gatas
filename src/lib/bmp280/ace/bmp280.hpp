@@ -56,15 +56,10 @@ private:
 
 public:
     static constexpr const etl::string_view NAME = "Bmp280";
-    Bmp280(etl::imessage_bus &bus, const GATAS::PinTypeMap &pins, int16_t compensation_, GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME),
-                                                                                           cs(pins.at(GATAS::PinType::CS)),
-                                                                                           device(CoreUtils::getPin(pins, GATAS::PinType::DEV, 0)),
-                                                                                           compensation(compensation_),
-                                                                                           ownshipState(ownshipState_)
-    {
-    }
-
-    Bmp280(etl::imessage_bus &bus, const Configuration &config, GATAS::OwnshipState &ownshipState_) : Bmp280(bus, config.pinMap(NAME), config.valueByPath(0, NAME, "compensation"), ownshipState_)
+    Bmp280(etl::imessage_bus &bus, const Configuration &config, GATAS::OwnshipState &ownshipState_)
+        : BaseModule(bus, NAME), cs(config.hardwarePin(NAME, "cs")),
+          device(config.hardwareSpiDevice(NAME)), compensation(config.valueByPath(0, NAME, "compensation")),
+          ownshipState(ownshipState_)
     {
     }
 

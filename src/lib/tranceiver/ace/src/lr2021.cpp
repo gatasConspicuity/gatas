@@ -576,8 +576,7 @@ void Lr2021::receiveLORAPacket()
 
 void Lr2021::enterDisabledState(uint8_t index, const Configuration &config)
 {
-    const auto pins = config.pinMap(NAMES[index]);
-    const auto cs = CoreUtils::getPin(pins, GATAS::PinType::CS, UINT8_MAX);
+    const auto cs = config.hardwarePin(NAMES[index], "cs");
     if (cs < NUM_BANK0_GPIOS)
     {
         gpio_init(cs);

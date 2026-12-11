@@ -3,6 +3,11 @@
 
 GATAS::PostConstruct AceSpi::postConstruct()
 {
+    if (clk >= NUM_BANK0_GPIOS || mosi >= NUM_BANK0_GPIOS || miso >= NUM_BANK0_GPIOS ||
+        (rst != UINT8_MAX && rst >= NUM_BANK0_GPIOS) || spi < 0 || spi > 1)
+    {
+        return GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED;
+    }
     mutex = xSemaphoreCreateMutex();
     if (mutex == nullptr)
     {

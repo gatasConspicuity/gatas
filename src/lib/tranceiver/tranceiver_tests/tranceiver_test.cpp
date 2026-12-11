@@ -24,15 +24,14 @@ struct RadioModuleRegistration
     const etl::string_view name;
 };
 
-GATAS::PinTypeMap pins()
+RadioPins pins()
 {
-    return {{GATAS::PinType::CS, 1}, {GATAS::PinType::BUSY, 2}, {GATAS::PinType::DIO1, 3}};
+    return {1, 2, 3, UINT8_MAX, 0};
 }
 class Config : public MockConfig
 {
 public:
     using MockConfig::MockConfig;
-    const GATAS::PinTypeMap pinMap(etl::string_view, etl::string_view = {}) const override { return pins(); }
     GATAS::ConfigString hardware = "PICO_2RADIO";
     etl::optional<GATAS::ConfigString> customCapabilities;
     GATAS::ConfigString capabilities = "Gfsk868,Lora868,Gfsk915";
@@ -46,11 +45,21 @@ public:
         {
             return found->second;
         }
+        if (name.starts_with("PICO_2RADIO/"))
+        {
+            if (key == "cs") { return 1; }
+            if (key == "busy") { return 2; }
+            if (key == "dio1") { return 3; }
+        }
         return name == "Lr2021_1" && key == "txEnabled" ? 1 : fallback;
     }
     const GATAS::ConfigString strValueByPath(etl::string_view fallback, etl::string_view name,
                                             etl::string_view key) const override
     {
+        if (key == "spiDevice" && name.starts_with("PICO_2RADIO/"))
+        {
+            return GATAS::ConfigString("AceSpi_0");
+        }
         if (name == "hardware" && key == "type")
         {
             return hardware;
@@ -866,7 +875,7 @@ TEST_CASE("SX1262 still configures Manchester packet length and RX sync after ex
 TEST_CASE("unconfigured hardware fails cleanly before accessing GPIO")
 {
     etl::message_bus<8> bus;
-    Sx1262 sx(bus, GATAS::PinTypeMap{}, 0, false, false, 0);
+    Sx1262 sx(bus, RadioPins{}, 0, false, false, 0);
     REQUIRE(sx.postConstruct() == GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED);
 }
 
@@ -1050,7 +1059,7 @@ TEST_CASE("failed transceivers can be deleted through BaseModule while preservin
     BaseModule *module = nullptr;
     SECTION("SX1262")
     {
-        module = new Sx1262(bus, GATAS::PinTypeMap{}, 0, false, false, 0);
+        module = new Sx1262(bus, RadioPins{}, 0, false, false, 0);
     }
     if constexpr (!Lr2021::SCHEDULER_ONLY)
     {
@@ -1101,7 +1110,7 @@ TEST_CASE("failed radio identity can be reused by a different transceiver config
 {
     etl::message_bus<8> bus;
     Config config(bus);
-    auto *failed = new Sx1262(bus, GATAS::PinTypeMap{}, 0, false, false, 0);
+    auto *failed = new Sx1262(bus, RadioPins{}, 0, false, false, 0);
     REQUIRE(failed->postConstruct() == GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED);
     delete failed;
     REQUIRE(BaseModule::moduleByName(config, Radio::NAMES[0]) == nullptr);

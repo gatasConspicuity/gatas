@@ -1,5 +1,6 @@
 #include "../inidocument.hpp"
 #include <cstring>
+#include "etl/string_utilities.h"
 
 namespace GATAS
 {
@@ -7,29 +8,18 @@ namespace
 {
 using etl::string_view;
 
-string_view trim(string_view value)
-{
-    while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
-    {
-        value.remove_prefix(1);
-    }
-    while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
-    {
-        value.remove_suffix(1);
-    }
-    return value;
-}
+constexpr char horizontalSpace[] = " \t";
 
 string_view nextLine(string_view &text)
 {
-    const auto end = text.find('\n');
-    auto line = text.substr(0, end);
-    text.remove_prefix(end == string_view::npos ? text.size() : end + 1);
+    // Callers supply nonempty text. Keep blank lines for line numbers and edit offsets.
+    auto line = *etl::get_token(text, "\n", etl::optional<string_view>{}, false);
+    text.remove_prefix(line.size() + (line.size() < text.size()));
     if (!line.empty() && line.back() == '\r')
     {
         line.remove_suffix(1);
     }
-    return trim(line);
+    return etl::trim_from_view(line, horizontalSpace);
 }
 
 bool validName(string_view name)
@@ -40,7 +30,7 @@ bool validName(string_view name)
     }
     for (char c : name)
     {
-        if (c <= ' ' || c == '[' || c == ']' || c == '=' || c == '/' || c == '\\')
+        if (static_cast<unsigned char>(c) <= ' ' || c == '[' || c == ']' || c == '=' || c == '/' || c == '\\')
         {
             return false;
         }
@@ -57,25 +47,83 @@ string_view header(string_view line)
     return {};
 }
 
-etl::optional<string_view> lookup(string_view body, string_view key)
+bool ignored(string_view line)
 {
-    while (!body.empty())
+    return line.empty() || line.front() == '#' || line.front() == ';';
+}
+
+bool quoted(string_view value)
+{
+    return value.size() >= 2 && value.front() == '"' && value.back() == '"';
+}
+
+struct Assignment
+{
+    string_view key;
+    string_view value;
+};
+
+Assignment assignment(string_view line)
+{
+    if (!ignored(line))
     {
-        const auto line = nextLine(body);
         const auto equals = line.find('=');
-        if (!line.empty() && line.front() != '#' && line.front() != ';' &&
-            equals != string_view::npos && trim(line.substr(0, equals)) == key)
+        if (equals != string_view::npos)
         {
-            auto value = trim(line.substr(equals + 1));
-            if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
-            {
-                value = value.substr(1, value.size() - 2);
-            }
-            return value;
+            return {etl::trim_from_view(line.substr(0, equals), horizontalSpace), line.substr(equals + 1)};
         }
     }
-    return etl::nullopt;
+    return {};
 }
+
+// Keep the full line, including its terminator, for in-place replacement.
+string_view findKey(string_view lines, string_view key)
+{
+    while (!lines.empty())
+    {
+        const auto start = lines.data();
+        if (assignment(nextLine(lines)).key == key)
+        {
+            return {start, lines.data()};
+        }
+    }
+    return {};
+}
+
+// A path matches only a complete component, including at a virtual parent.
+bool matches(string_view name, string_view parent, string_view key)
+{
+    if (!parent.empty())
+    {
+        if (name.size() <= parent.size() || name[parent.size()] != '.' || !name.starts_with(parent))
+        {
+            return false;
+        }
+        name.remove_prefix(parent.size() + 1);
+    }
+    return !key.empty() && name.starts_with(key) && (name.size() == key.size() || name[key.size()] == '.');
+}
+}
+
+// ETL accepts incomplete numbers and accumulates the exponent in a signed int.
+bool IniView::validFloat(string_view value)
+{
+    bool digit = false;
+    while (!value.empty())
+    {
+        const char c = value.front();
+        value.remove_prefix(1);
+        if (c == 'e' || c == 'E')
+        {
+            return digit && etl::to_arithmetic<int>(value);
+        }
+        if (c == ',')
+        {
+            return false;
+        }
+        digit |= c >= '0' && c <= '9';
+    }
+    return digit;
 }
 
 IniView IniView::get(etl::string_view key) const
@@ -84,23 +132,19 @@ IniView IniView::get(etl::string_view key) const
     auto remaining = text;
     const size_t start = path.empty() ? 0 : path.size() + 1;
     const size_t end = start + key.size();
-    while (const auto candidate = IniDocument::nextKey(remaining))
+    while (!remaining.empty())
     {
-        if (key.empty() || candidate->size() < end ||
-            (!path.empty() && (!candidate->starts_with(path) || (*candidate)[path.size()] != '.')) ||
-            candidate->substr(start, key.size()) != key)
+        const auto field = assignment(nextLine(remaining));
+        if (!matches(field.key, path, key))
         {
             continue;
         }
-        if (candidate->size() == end)
+        child.path = field.key.substr(0, end);
+        if (field.key.size() == end)
         {
-            child.path = *candidate;
-            child.scalar = lookup(text, *candidate);
+            auto value = etl::trim_from_view(field.value, horizontalSpace);
+            child.scalar = quoted(value) ? value.substr(1, value.size() - 2) : value;
             return child;
-        }
-        if ((*candidate)[end] == '.')
-        {
-            child.path = candidate->substr(0, end);
         }
     }
     if (child.path.empty())
@@ -150,11 +194,10 @@ etl::optional<etl::string_view> IniDocument::nextKey(etl::string_view &remaining
 {
     while (!remaining.empty())
     {
-        const auto line = nextLine(remaining);
-        const auto equals = line.find('=');
-        if (!line.empty() && line.front() != '#' && line.front() != ';' && equals != string_view::npos)
+        const auto field = assignment(nextLine(remaining));
+        if (!field.key.empty())
         {
-            return trim(line.substr(0, equals));
+            return field.key;
         }
     }
     return etl::nullopt;
@@ -175,25 +218,20 @@ etl::string_view IniDocument::sectionText(etl::string_view name) const
 
 IniView IniDocument::section(etl::string_view name) const
 {
-    return section(name, {});
+    return section({}, name);
 }
 
-IniView IniDocument::section(etl::string_view name, etl::string_view child) const
+IniView IniDocument::section(etl::string_view prefix, etl::string_view name) const
 {
     auto remaining = text;
     IniView parent({});
     while (const auto entry = nextSection(remaining))
     {
-        if (!entry->name.starts_with(name))
+        if (!matches(entry->name, prefix, name))
         {
             continue;
         }
-        const auto suffix = entry->name.substr(name.size());
-        if (!child.empty() && (!suffix.starts_with(".") || !suffix.substr(1).starts_with(child)))
-        {
-            continue;
-        }
-        const auto length = child.empty() ? name.size() : name.size() + 1 + child.size();
+        const auto length = prefix.empty() ? name.size() : prefix.size() + 1 + name.size();
         if (entry->name.size() == length)
         {
             IniView section = entry->values;
@@ -201,11 +239,8 @@ IniView IniDocument::section(etl::string_view name, etl::string_view child) cons
             section.sectionName = entry->name;
             return section;
         }
-        if (entry->name[length] == '.')
-        {
-            parent.documentText = text;
-            parent.sectionName = entry->name.substr(0, length);
-        }
+        parent.documentText = text;
+        parent.sectionName = entry->name.substr(0, length);
     }
     return parent;
 }
@@ -227,7 +262,7 @@ size_t IniDocument::invalidLine() const
                 return number;
             }
         }
-        if (line.empty() || line.front() == '#' || line.front() == ';')
+        if (ignored(line))
         {
             continue;
         }
@@ -242,10 +277,8 @@ size_t IniDocument::invalidLine() const
             bodyStart = remaining.data();
             continue;
         }
-        const auto equals = line.find('=');
-        const auto key = trim(line.substr(0, equals));
-        if (!bodyStart || equals == string_view::npos || !validName(key) ||
-            lookup(string_view(bodyStart, static_cast<size_t>(lineStart - bodyStart)), key))
+        const auto key = assignment(line).key;
+        if (!bodyStart || !validName(key) || !findKey({bodyStart, lineStart}, key).empty())
         {
             return number;
         }
@@ -268,21 +301,10 @@ bool IniEditor::set(etl::string_view section, etl::string_view key, etl::string_
         }
     }
 
-    etl::string<128> assignment(key);
-    assignment.push_back('=');
     nextLine(lines);
-    while (!lines.empty())
-    {
-        const char *start = lines.data();
-        const auto line = nextLine(lines);
-        const auto equals = line.find('=');
-        if (equals != string_view::npos && trim(line.substr(0, equals)) == key)
-        {
-            return replace(start - buffer, lines.data() - start, assignment, value);
-        }
-    }
-
-    return replace(lines.data() - buffer, 0, assignment, value);
+    const auto previous = findKey(lines, key);
+    const auto start = previous.empty() ? lines.end() : previous.data();
+    return replace(start - buffer, previous.size(), key, value);
 }
 
 bool IniEditor::replaceSection(etl::string_view section, etl::string_view replacement)
@@ -312,11 +334,14 @@ bool IniEditor::removeSection(etl::string_view section)
     return true;
 }
 
-bool IniEditor::replace(size_t offset, size_t count, etl::string_view prefix, etl::string_view value)
+bool IniEditor::replace(size_t offset, size_t count, etl::string_view key, etl::string_view value)
 {
     const bool leadingNewline = offset && buffer[offset - 1] != '\n';
     const bool trailingNewline = value.empty() || value.back() != '\n';
-    const size_t added = leadingNewline + prefix.size() + value.size() + trailingNewline;
+    const bool quote = !key.empty() &&
+                       (quoted(value) || etl::trim_from_view(value, horizontalSpace).size() != value.size());
+    const size_t prefixSize = key.empty() ? 0 : key.size() + 1;
+    const size_t added = leadingNewline + prefixSize + (quote ? 2 : 0) + value.size() + trailingNewline;
     const size_t resultLength = length - count + added;
     if (resultLength >= capacity)
     {
@@ -329,15 +354,24 @@ bool IniEditor::replace(size_t offset, size_t count, etl::string_view prefix, et
     {
         *destination++ = '\n';
     }
-    if (!prefix.empty())
+    if (!key.empty())
     {
-        std::memcpy(destination, prefix.data(), prefix.size());
-        destination += prefix.size();
+        std::memcpy(destination, key.data(), key.size());
+        destination += key.size();
+        *destination++ = '=';
+    }
+    if (quote)
+    {
+        *destination++ = '"';
     }
     if (!value.empty())
     {
         std::memcpy(destination, value.data(), value.size());
         destination += value.size();
+    }
+    if (quote)
+    {
+        *destination++ = '"';
     }
     if (trailingNewline)
     {

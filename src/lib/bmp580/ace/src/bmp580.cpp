@@ -31,8 +31,8 @@ namespace
 
 Bmp580::Bmp580(etl::imessage_bus &bus, const Configuration &config, GATAS::OwnshipState &state)
     : BaseModule(bus, NAME),
-      sda(CoreUtils::getPin(config.pinMap(NAME), GATAS::PinType::SDA, 0xff)),
-      scl(CoreUtils::getPin(config.pinMap(NAME), GATAS::PinType::SCL, 0xff)),
+      sda(config.hardwarePin(NAME, "sda")),
+      scl(config.hardwarePin(NAME, "scl")),
       ownshipState(state)
 {
 }

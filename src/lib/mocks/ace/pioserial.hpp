@@ -12,9 +12,10 @@ class PioSerial
 public:
     using CallBackFunction = etl::delegate<void(const etl::array_view<char> &)>;
 
-    PioSerial(const GATAS::PinTypeMap &pins, uint32_t baudrate, CallBackFunction callback)
+    PioSerial(uint8_t rx, uint8_t tx, uint32_t baudrate, CallBackFunction callback)
     {
-        (void)pins;
+        (void)rx;
+        (void)tx;
         (void)baudrate;
         (void)callback;
     }

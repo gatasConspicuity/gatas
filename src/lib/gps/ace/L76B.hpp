@@ -25,11 +25,9 @@ private:
 
 public:
     static constexpr const etl::string_view NAME = "L76B";
-    L76B(etl::imessage_bus &bus, const GATAS::PinTypeMap &pins, bool softPPS) : AbstractGnss(bus, NAME, pins, softPPS, softPPSlagUs)
-    {
-    }
-
-    L76B(etl::imessage_bus &bus, const Configuration &config) : L76B(bus, config.pinMap(NAME), config.valueByPath(1, NAME, "softPPS"))
+    L76B(etl::imessage_bus &bus, const Configuration &config)
+        : AbstractGnss(bus, NAME, config.hardwarePin(NAME, "rx"), config.hardwarePin(NAME, "tx"),
+                       config.hardwarePin(NAME, "pps"), config.valueByPath(1, NAME, "softPPS"), softPPSlagUs)
     {
     }
 

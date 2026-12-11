@@ -62,8 +62,6 @@ namespace GATAS
     // 607 for GatasCOnnect
     using GlobalPoolConfiguration = MultiPoolAllocator<PoolSpec<32, 8>, PoolSpec<64, 4>, PoolSpec<0xD0 + 4, 4>, PoolSpec<648, 2>>;
 
-    enum class PinType : uint8_t;
-    using PinTypeMap = etl::flat_map<PinType, uint8_t, 8>;
 
     constexpr etl::format_spec ICAO_HEX_FORMAT = etl::format_spec{}.hex().width(6).upper_case(true);
     constexpr etl::format_spec RESET_FORMAT = etl::format_spec{};

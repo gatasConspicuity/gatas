@@ -66,7 +66,7 @@ public:
             "Lr2021_0", "Lr2021_1", "Lr2021_2", "Lr2021_3"};
 
     Lr2021(etl::imessage_bus &bus, const Configuration &config, uint8_t number, uint8_t runtimeRadio)
-        : AbstractTransceiver(bus, config.pinMap(NAMES[number]), runtimeRadio,
+        : AbstractTransceiver(bus, readPins(config, NAMES[number]), runtimeRadio,
                               config.valueByPath(false, NAMES[number], "txEnabled"),
                               config.gaTasConfig().conspicuity.groundStation,
                               config.valueByPath(0, NAMES[number], "offset"), NAMES[number],

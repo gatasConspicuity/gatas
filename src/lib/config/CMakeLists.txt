@@ -15,3 +15,6 @@ gatas_add_module(
         hardware_flash
         pico_rand
 )
+
+# Keep the INI scanner shared across lookups and edits in Release builds.
+set_source_files_properties(ace/src/inidocument.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")

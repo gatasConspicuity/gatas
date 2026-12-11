@@ -268,12 +268,8 @@ volatile static bool loadIndicator = false;
 
 static bool hasHardwareConfiguration(const etl::string_view moduleName, const Configuration &config)
 {
-    if (moduleName.ends_with(etl::string_view("_0")))
-    {
-        return !config.pinMap(moduleName, moduleName.substr(0, moduleName.size() - 2)).empty();
-    }
-
-    return !config.pinMap(moduleName).empty();
+    const auto path = config.hardwarePath(moduleName);
+    return !path.empty() && config.hasSection(path);
 }
 
 static bool load(const etl::string_view str, etl::imessage_bus &bus, Configuration &config, bool force = false, uint8_t runtimeRadio = 0)
@@ -358,8 +354,7 @@ static void loadModules(void *arg)
     config.postConstruct();
     config.start();
 
-    const auto hardware = config.strValueByPath("", "hardware", "type");
-    const int statusPin = config.valueByPath(-1, hardware, "port5/O0");
+    const int statusPin = config.hardwareValue(-1, "port5", "ledPin");
     if (statusPin >= 0 && static_cast<uint>(statusPin) < NUM_BANK0_GPIOS)
     {
         ledStatusIndicatorPin = statusPin;

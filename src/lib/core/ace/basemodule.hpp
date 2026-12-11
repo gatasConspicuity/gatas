@@ -288,7 +288,7 @@ public:
     virtual ~Configuration() = default;
 
     virtual const GATAS::Config::GaTasConfiguration gaTasConfig() const = 0;
-    virtual const GATAS::PinTypeMap pinMap(const etl::string_view moduleName, const etl::string_view fallback = etl::string_view()) const = 0;
+    virtual bool hasSection(etl::string_view path) const = 0;
 
     virtual bool deleteData(const etl::string_view fullPath) = 0;
     virtual int valueByPath(int defaultValue, const etl::string_view pathToValue, const etl::string_view key) const = 0;
@@ -312,6 +312,54 @@ public:
     const GATAS::ConfigString strValueByPath(const etl::string_view defaultValue, const etl::string_view pathToValue) const
     {
         return strValueByPath(defaultValue, pathToValue, "");
+    }
+
+    // Hardware settings live in the profile selected by [hardware].
+    GATAS::ConfigString hardwarePath(etl::string_view module) const
+    {
+        auto path = strValueByPath("", "hardware", "type");
+        if (path.empty() || path.is_truncated())
+        {
+            return {};
+        }
+        path.append("/");
+        path.append(module);
+        if (path.is_truncated())
+        {
+            return {};
+        }
+        return path;
+    }
+
+    int hardwareValue(int fallback, etl::string_view module, etl::string_view key) const
+    {
+        const auto path = hardwarePath(module);
+        return path.empty() ? fallback : valueByPath(fallback, path, key);
+    }
+
+    uint8_t hardwarePin(etl::string_view module, etl::string_view key) const
+    {
+        const int value = hardwareValue(-1, module, key);
+        return value >= 0 && value < UINT8_MAX ? static_cast<uint8_t>(value) : UINT8_MAX;
+    }
+
+    uint8_t hardwareSpiDevice(etl::string_view module) const
+    {
+        const auto path = hardwarePath(module);
+        if (path.empty())
+        {
+            return UINT8_MAX;
+        }
+        const auto name = strValueByPath("", path, "spiDevice");
+        if (name == "AceSpi_0")
+        {
+            return 0;
+        }
+        if (name == "AceSpi_1")
+        {
+            return 1;
+        }
+        return UINT8_MAX;
     }
 
     /**

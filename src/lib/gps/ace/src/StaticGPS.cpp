@@ -10,7 +10,7 @@
 #include "etl/string_stream.h"
 
 StaticGPS::StaticGPS(etl::imessage_bus &bus, const Configuration &config)
-    : AbstractGnss(bus, NAME, GATAS::PinTypeMap{}, true, 0, false),
+    : AbstractGnss(bus, NAME, UINT8_MAX, UINT8_MAX, UINT8_MAX, true, 0, false),
       locationData(CoreUtils::sharedSpinLock()),
       newServerName(CoreUtils::sharedSpinLock()),
       ntpClient(NtpClient::TimeCallback::create<StaticGPS, &StaticGPS::onNtpTime>(*this),

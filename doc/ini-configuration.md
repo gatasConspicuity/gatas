@@ -10,6 +10,34 @@ Section and key names are case-sensitive. Each board-specific device has one sec
 
 Split assignments at the first equals sign. Spaces and tabs around keys and values are formatting. Whole-line comments start with `#` or `;`. Double quotes around an entire value preserve leading or trailing spaces. Interior quotes are literal, and values containing line breaks are invalid. The scanner accepts LF and CRLF and rejects duplicate keys and sections.
 
+## Hardware settings
+
+The `type` in `[hardware]` selects the board profile. Each module reads its settings from that profile, for example:
+
+```ini
+[PICO_2RADIO.AceSpi_1]
+clk = 26
+mosi = 27
+miso = 8
+spiNum = 1
+
+[PICO_2RADIO.Lr2021_0]
+cs = 20
+busy = 21
+dio1 = 9
+spiDevice = AceSpi_1
+
+[PICO_2RADIO.UbloxM8N]
+tx = 0
+rx = 1
+pps = 18
+
+[PICO_2RADIO.port5]
+ledPin = -1
+```
+
+Radios and the BMP280 require `spiDevice = AceSpi_0` or `spiDevice = AceSpi_1`. Each numbered SPI section requires `spiNum` to select Pico peripheral 0 or 1. The GPS pulse-per-second GPIO uses `pps`. Set `ledPin = -1` to disable the status LED. Update saved profiles and local overlays before upgrading. The firmware ignores the former `dev`, `spi`, GPS `busy` and `port5.O0` keys.
+
 ## Parser and API
 
 `IniDocument` borrows the text. `section("WAVESHARE_LITE").get("AceSpi_0").get<int>("clk")` returns an optional integer. Untyped `get` returns an `IniView` for chained lookup. Its `value()` returns an optional read-only ETL string view that expires when the backing text changes. Feature modules continue copying owned settings through the existing configuration interface during startup and reconfiguration.

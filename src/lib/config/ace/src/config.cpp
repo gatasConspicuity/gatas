@@ -331,35 +331,9 @@ GATAS::IniView Config::valueView(etl::string_view path) const
     return descend(document().section(section), path);
 }
 
-const GATAS::PinTypeMap Config::pinMap(const etl::string_view moduleName, const etl::string_view fallback) const
+bool Config::hasSection(etl::string_view path) const
 {
-    GATAS::PinTypeMap map;
-    const auto hardware = document().section("hardware").get("type").value();
-    if (!hardware)
-    {
-        return map;
-    }
-    const auto board = document().section(*hardware);
-    auto load = [&](etl::string_view name)
-    {
-        const auto module = board.get(name);
-        auto remaining = module.body();
-        while (const auto key = GATAS::IniDocument::nextKey(remaining))
-        {
-            const auto pin = GATAS::stringToPinType(GATAS::ConfigString(*key).c_str());
-            const auto number = module.get<uint8_t>(*key);
-            if (pin != GATAS::PinType::UNKNOWN && number)
-            {
-                map[pin] = *number;
-            }
-        }
-        return module.body().data() != nullptr;
-    };
-    if (!load(moduleName) && !fallback.empty())
-    {
-        load(fallback);
-    }
-    return map;
+    return valueView(path).body().data() != nullptr;
 }
 
 const GATAS::Config::WifiServiceData Config::wifiService() const

@@ -29,51 +29,49 @@ public:
     template <typename T>
     etl::optional<T> as() const
     {
-        const auto raw = value();
-        if (!raw)
+        if (!scalar)
         {
             return etl::nullopt;
+        }
+        const auto raw = *scalar;
+        if constexpr (std::is_integral_v<T>)
+        {
+            if (raw == "true" || raw == "false")
+            {
+                return static_cast<T>(raw == "true");
+            }
         }
         if constexpr (std::is_same_v<T, etl::string_view>)
         {
             return raw;
         }
+        else if constexpr (std::is_same_v<T, bool>)
+        {
+            if (raw == "1" || raw == "0")
+            {
+                return raw == "1";
+            }
+        }
         else
         {
-            if (*raw == "true" || *raw == "false")
+            if constexpr (std::is_floating_point_v<T>)
             {
-                if constexpr (std::is_integral_v<T>)
+                if (!validFloat(raw))
                 {
-                    return static_cast<T>(*raw == "true");
+                    return etl::nullopt;
                 }
             }
-            if constexpr (!std::is_same_v<T, bool>)
+            const auto parsed = etl::to_arithmetic<T>(raw);
+            if (parsed && (!std::is_floating_point_v<T> || std::isfinite(parsed.value())))
             {
-                const auto parsed = etl::to_arithmetic<T>(*raw);
-                if (parsed)
-                {
-                    if constexpr (!std::is_floating_point_v<T>)
-                    {
-                        return parsed.value();
-                    }
-                    else if (std::isfinite(parsed.value()))
-                    {
-                        return parsed.value();
-                    }
-                }
+                return parsed.value();
             }
-            else
-            {
-                if (*raw == "1" || *raw == "0")
-                {
-                    return *raw == "1";
-                }
-            }
-            return etl::nullopt;
         }
+        return etl::nullopt;
     }
 
 private:
+    static bool validFloat(etl::string_view value);
     friend class IniDocument;
     etl::string_view text;
     etl::string_view path;
@@ -104,7 +102,7 @@ public:
 
 private:
     friend class IniView;
-    IniView section(etl::string_view name, etl::string_view child) const;
+    IniView section(etl::string_view prefix, etl::string_view name) const;
     etl::string_view text;
 };
 
@@ -121,7 +119,7 @@ public:
     size_t size() const { return length; }
 
 private:
-    bool replace(size_t offset, size_t count, etl::string_view prefix, etl::string_view value);
+    bool replace(size_t offset, size_t count, etl::string_view key, etl::string_view value);
 
     char *buffer;
     size_t length;
