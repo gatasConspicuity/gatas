@@ -47,7 +47,7 @@ public:
     bool     self_test( void ) const;
 
     // Small reports; callers handling UAT uplinks must supply a larger ivector.
-    // Callers must provide sufficient output capacity. Capacity checks are debug-only (!NDEBUG).
+    // Output capacity checks are active in all builds.
     using RawBytes = etl::vector<uint8_t, 52>;
 
     // pack   - take encoded rawbytes and add escape sequences, CRC, and start/end delimiters so message is ready to send out
