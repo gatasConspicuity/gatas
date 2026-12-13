@@ -73,8 +73,7 @@ void Sx1262::radioInit()
     // sx126x_write_register(this, 0x08D8, &clamp, 1);
     sx126x_cfg_tx_clamp(this);
 
-    // TX Base at 0x00  RX Base at 0x80
-    sx126x_set_buffer_base_address(this, 0x00, groundStation ? GROUNDSTATION_RX_BASE : DEFAULT_RX_BASE);
+    sx126x_set_buffer_base_address(this, TX_BASE, groundStation ? GROUNDSTATION_RX_BASE : DEFAULT_RX_BASE);
 
     sx126x_set_rx_tx_fallback_mode(this, SX126X_FALLBACK_STDBY_XOSC);
     // sx126x_set_cad_params(this, &DEFAULT_CAD_PARAMS);
@@ -116,7 +115,7 @@ void Sx1262::configureRadio(const GATAS::RadioParameters &newParameters,
 
     // SX1261/2 section 14.4: packet type, then modulation, then packet parameters.
     // GFSK modulation is fixed per protocol; LoRa TX coding rate is per packet.
-    sx126x_set_buffer_base_address(this, 0x00, groundStation ? GROUNDSTATION_RX_BASE : DEFAULT_RX_BASE);
+    sx126x_set_buffer_base_address(this, TX_BASE, groundStation ? GROUNDSTATION_RX_BASE : DEFAULT_RX_BASE);
     if (newParameters.frequency->mode == GATAS::Modulation::GFSK)
     {
         configureGfskModulation(newParameters);
@@ -236,12 +235,11 @@ void Sx1262::configureGfskPacket(const GATAS::RadioParameters &newParameters,
         if (newParameters.config->packetLength == 0)
         {
             pkt_params_gfsk.header_type = SX126X_GFSK_PKT_VAR_LEN;
-            // Maximum payload size in variable mode
-            pkt_params_gfsk.pld_len_in_bytes = GROUNDSTATION_RX_BASE;
+            pkt_params_gfsk.pld_len_in_bytes = MAX_VARIABLE_GFSK_RX_BYTES;
         }
         else
         {
-            pkt_params_gfsk.pld_len_in_bytes = newParameters.config->packetLength * (newParameters.config->manchester ? 2 : 1);
+            pkt_params_gfsk.pld_len_in_bytes = newParameters.config->encodedPacketLength();
         }
     }
 
@@ -330,7 +328,7 @@ void Sx1262::sendPacket(const GATAS::RadioParameters &parameters, const uint8_t 
     // 22Dbm is the max power for sx1262.
     int8_t powerdBm = LOW_POWER_MODE ? LOW_POWER_DBM : etl::min(static_cast<int8_t>(22), parameters.frequency->powerdBm);
     sx126x_set_tx_params(this, powerdBm, SX126X_RAMP_200_US);
-    sx126x_write_buffer(this, 0x00, data, length);
+    sx126x_write_buffer(this, TX_BASE, data, length);
     // 13.1.14 SetTx
     sx126x_set_tx(this, timeoutMs);
 }
@@ -414,9 +412,7 @@ void Sx1262::receivePacket()
             return;
         }
         const uint8_t length = buffer.pld_len_in_bytes;
-        valid = valid && length >= 4 &&
-                (!lastRadioParameters.config->manchester || length % 2 == 0) &&
-                (lastRadioParameters.config->protocol() != GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR || length % 4 == 0);
+        valid = valid && lastRadioParameters.config->validRxLength(length);
         auto data = valid ? static_cast<uint8_t *>(getGlobalPool().alloc(length)) : nullptr;
         GATAS::DataFrame frame{
             .epochSeconds = CoreUtils::secondsSinceEpoch(),

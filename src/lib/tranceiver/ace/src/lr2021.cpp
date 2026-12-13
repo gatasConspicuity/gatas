@@ -10,8 +10,6 @@
 
 namespace
 {
-    constexpr uint8_t MODE_S_FRAME_BYTES = GATAS::MAX_MODE_S_MESSAGE_LENGTH;
-    constexpr uint8_t OOK_FIFO_BYTES = 2 * MODE_S_FRAME_BYTES;
     constexpr uint32_t OOK_TIMING_REGISTER = 0xF30150;
 }
 
@@ -145,14 +143,18 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
     const bool ook = parameters.frequency->mode == GATAS::Modulation::OOK;
     const uint32_t frequency = parameters.hopFrequency + offsetHz;
     if (ook ? direction != RadioDirection::RX || parameters.hopFrequency != 1'090'000'000 ||
-                  parameters.config->protocol() != GATAS::ConspicuityProtocol::ADSB
+                  parameters.frequency->capability != GATAS::RadioCapability::Ook1090 ||
+                  parameters.config->packetLength == 0 || parameters.config->encodedPacketLength() > 255 ||
+                  parameters.config->syncLength > 8 * LR20XX_RADIO_OOK_SYNCWORD_LENGTH
             : frequency < 150'000'000 || frequency > 960'000'000)
     {
         halError = true;
         return;
     }
     const uint8_t gain = ookGain;
-    if (ook && gain == appliedOokGain && currentConfiguredModulation == GATAS::Modulation::OOK && calibratedFrequency == frequency)
+    if (ook && gain == appliedOokGain && currentConfiguredModulation == GATAS::Modulation::OOK &&
+        calibratedFrequency == frequency && parameters.config == lastRadioParameters.config &&
+        parameters.frequency == lastRadioParameters.frequency)
     {
         // A scheduled restart at this frequency can reuse the OOK configuration.
         return;
@@ -214,7 +216,7 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         }
         const uint8_t bits = config.syncLength - skip;
         uint8_t sync[8]{};
-        // Match SX1262's byte-aligned RX sync-word offset, including non-byte bit lengths.
+        // DS 11.3.5 selects the low bits of a big-endian 64-bit word.
         const size_t start = (skip + 7) / 8;
         const size_t count = (bits + 7) / 8;
         if (start + count > config.syncWord.size())
@@ -224,9 +226,9 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         }
         for (size_t i = 0; i < count; ++i)
         {
-            sync[i] = config.syncWord[start + i];
+            sync[sizeof(sync) - count + i] = config.syncWord[start + i];
         }
-        const uint16_t packetLength = transmit ? length * (config.manchester ? 2 : 1) : (config.packetLength == 0 ? 202 : config.packetLength * (config.manchester ? 2 : 1));
+        const uint16_t packetLength = transmit ? length * (config.manchester ? 2 : 1) : (config.packetLength == 0 ? MAX_VARIABLE_GFSK_RX_BYTES : config.encodedPacketLength());
         if (packetLength > 255)
         {
             halError = true;
@@ -299,21 +301,25 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
             previousOokTiming = static_cast<uint8_t>(timing);
         }
         // Keep raw OOK chips. RxDataFrameQueue restores no sync bits and performs Manchester decode.
+        const auto &config = *parameters.config;
+        lr20xx_radio_fsk_common_bw_t bandwidth{};
+        if (!check(lr20xx_radio_fsk_get_rx_bandwidth(parameters.frequency->channelBandwidth, &bandwidth)))
+        {
+            return;
+        }
         const lr20xx_radio_ook_mod_params_t modulation{
             parameters.frequency->chipRate, LR20XX_RADIO_OOK_PULSE_SHAPE_OFF,
-            LR20XX_RADIO_FSK_COMMON_RX_BW_3_076_000_HZ, LR20XX_RADIO_OOK_MAG_DEPTH_FULL};
+            bandwidth, LR20XX_RADIO_OOK_MAG_DEPTH_FULL};
         const lr20xx_radio_ook_pkt_params_t packet{
             16, LR20XX_RADIO_OOK_ADDRESS_FILTERING_DISABLED, LR20XX_RADIO_OOK_HEADER_IMPLICIT,
-            OOK_FIFO_BYTES, LR20XX_RADIO_OOK_CRC_OFF, LR20XX_RADIO_OOK_ENCODING_OFF};
-        const auto &config = *parameters.config;
-        const uint8_t sync[LR20XX_RADIO_OOK_SYNCWORD_LENGTH]{};
+            static_cast<uint8_t>(config.encodedPacketLength()), LR20XX_RADIO_OOK_CRC_OFF, LR20XX_RADIO_OOK_ENCODING_OFF};
         // Match SoftRF's detector flags. Encoding is off for both sync and payload.
         const lr20xx_radio_ook_rx_detector_t detector{
-            0x0285, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, true};
+            config.ookPreamble, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, true};
         if (!check(lr20xx_radio_common_set_pkt_type(this, LR20XX_RADIO_COMMON_PKT_TYPE_OOK)) ||
             !check(lr20xx_radio_ook_set_modulation_params(this, &modulation)) ||
             !check(lr20xx_radio_ook_set_packet_params(this, &packet)) ||
-            !check(lr20xx_radio_ook_set_syncword(this, sync, config.syncLength, LR20XX_RADIO_OOK_SYNCWORD_MSBF)) ||
+            !check(lr20xx_radio_ook_set_syncword(this, config.syncWord.data(), config.syncLength, LR20XX_RADIO_OOK_SYNCWORD_MSBF)) ||
             !check(lr20xx_radio_ook_set_rx_detector(this, &detector)) ||
             !check(lr20xx_radio_common_set_agc_gain(this, static_cast<lr20xx_radio_common_gain_step_t>(gain))) ||
             !check(lr20xx_regmem_write_regmem32_mask(this, OOK_TIMING_REGISTER, 0xFF, 0x18)))
@@ -346,10 +352,11 @@ void Lr2021::listen()
                  LR20XX_SYSTEM_IRQ_LEN_ERROR | LR20XX_SYSTEM_IRQ_LORA_HEADER_ERROR | LR20XX_SYSTEM_IRQ_FIFO_RX);
     discardPacket = false;
     consumedRxPackets = 0;
+    const bool variableLength = currentConfiguredModulation == GATAS::Modulation::LORA || lastRadioParameters.config->packetLength == 0;
     // FIFO contents belong to one scheduled RX slot. Clear only when entering
     // a slot or recovering, never on a normal packet completion.
     if (hasHalError() || !check(lr20xx_radio_fifo_clear_rx(this)) ||
-        !check(lr20xx_radio_common_reset_rx_stats(this)) ||
+        (variableLength && !check(lr20xx_radio_common_reset_rx_stats(this))) ||
         !check(lr20xx_radio_fifo_clear_irq_flags(this, LR20XX_RADIO_FIFO_FLAG_OVERFLOW, 0)) ||
         !check(lr20xx_radio_fifo_cfg_irq(this, LR20XX_RADIO_FIFO_FLAG_OVERFLOW, 0, 0, 0, 0, 0)))
     {
@@ -506,9 +513,7 @@ void Lr2021::receivePacket(uint16_t length, int16_t rssi, etl::optional<uint16_t
     // following capture stays in the FIFO for its own RX_DONE. RSSI is the
     // latest packet's measurement when fixed-size captures have accumulated.
     const uint16_t packets = packetCount ? 1 : available / length;
-    const bool valid = !discardPacket && length >= 4 &&
-                       (!lastRadioParameters.config->manchester || length % 2 == 0) &&
-                       (lastRadioParameters.config->protocol() != GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR || length % 4 == 0);
+    const bool valid = !discardPacket && lastRadioParameters.config->validRxLength(length);
     for (uint16_t i = 0; i < packets; ++i)
     {
         auto data = valid ? static_cast<uint8_t *>(getGlobalPool().alloc(length)) : nullptr;
@@ -540,7 +545,7 @@ void Lr2021::receiveOOKPacket()
     lr20xx_radio_ook_packet_status_t packet{};
     if (check(lr20xx_radio_ook_get_packet_status(this, &packet)))
     {
-        receivePacket(OOK_FIFO_BYTES, packet.rssi_avg_in_dbm);
+        receivePacket(lastRadioParameters.config->encodedPacketLength(), packet.rssi_avg_in_dbm);
     }
 }
 
@@ -555,7 +560,7 @@ void Lr2021::receiveGFSKPacket()
     lr20xx_radio_fsk_packet_status_t packet{};
     if (check(lr20xx_radio_fsk_get_packet_status(this, &packet)))
     {
-        const auto length = variable ? packet.packet_length_bytes : lastRadioParameters.config->packetLength * (lastRadioParameters.config->manchester ? 2 : 1);
+        const auto length = variable ? packet.packet_length_bytes : lastRadioParameters.config->encodedPacketLength();
         receivePacket(length, packet.rssi_avg_in_dbm, count);
     }
 }

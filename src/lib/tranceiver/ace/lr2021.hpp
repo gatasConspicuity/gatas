@@ -5,6 +5,8 @@
 
 class Lr2021 : public AbstractTransceiver
 {
+    static constexpr uint8_t MAX_VARIABLE_GFSK_RX_BYTES = 202;
+
     const int irqDio;
     const int tcxoVoltage; // -1 selects crystal; otherwise Semtech voltage enum 0..7
     const int tcxoStartupUs;

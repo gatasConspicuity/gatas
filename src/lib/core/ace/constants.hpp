@@ -55,12 +55,15 @@ namespace GATAS
     class AircraftPositionInfo;
     using AdslObandUplinkAircraft = etl::vector<GATAS::AircraftPositionInfo, 10>;
 
-    // 32 Byte is a decoded manchester frame
+    // One LR2021 FIFO snapshot holds nine complete 28-byte ADS-B captures.
+    constexpr size_t RX_FRAME_QUEUE_SIZE = 9;
+
+    // Allow one extra 32-byte block for Manchester errors while decoding a full queue.
     // 64 is an manchester frame
     // 216 byte are LORA ADSL-H Frames
     // Maximum size should be 0xC8 (200 bytes) which is ADSL TrafficUplink + 4 byte because we shift a byte
     // 607 for GatasCOnnect
-    using GlobalPoolConfiguration = MultiPoolAllocator<PoolSpec<32, 8>, PoolSpec<64, 4>, PoolSpec<0xD0 + 4, 4>, PoolSpec<648, 2>>;
+    using GlobalPoolConfiguration = MultiPoolAllocator<PoolSpec<32, RX_FRAME_QUEUE_SIZE + 1>, PoolSpec<64, 4>, PoolSpec<0xD0 + 4, 4>, PoolSpec<648, 2>>;
 
     enum class PinType : uint8_t;
     using PinTypeMap = etl::flat_map<PinType, uint8_t, 8>;

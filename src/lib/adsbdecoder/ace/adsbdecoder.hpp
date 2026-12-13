@@ -31,6 +31,7 @@ private:
 private:
     struct
     {
+        uint32_t nonDf17 = 0;
         uint32_t crcErrors = 0;
         uint32_t correctedFrames = 0;
         uint32_t knownAircraftFull = 0;
@@ -92,7 +93,7 @@ private:
 
     void on_receive(const GATAS::RadioRxManchesterMsg &msg);
 
-    void processAdsbData(const uint8_t* data, size_t length, GATAS::TrafficIngress ingress, int16_t rssiDbm);
+    void processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors = {});
 
     bool outOfAltitudeRange(const GATAS::OwnshipPositionInfo &opi, int32_t otherellipseHeight);
 

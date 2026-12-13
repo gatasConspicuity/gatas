@@ -1,8 +1,10 @@
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <map>
 #include <string>
 #include "ace/lr2021.hpp"
+#include "../../radiotuner/ace/countryregulations_v2.hpp"
 #include "../lr2021driver/inc/lr20xx_hal.h"
 #include "mockconfig.h"
 #include "etl/message_bus.h"
@@ -111,7 +113,7 @@ public:
         configureRadio(parameters, tx ? RadioDirection::TX : RadioDirection::RX, length);
     }
 };
-const GATAS::LinkLayerConfig ognLinkConfig{1, GATAS::ConspicuityProtocol::OGN, true, 26, 16, 32, 8, {0x11, 0x22, 0x33, 0x44, 0, 0, 0, 0}};
+const GATAS::LinkLayerConfig ognLinkConfig{1, GATAS::ConspicuityProtocol::OGN, true, 26, 16, 32, 8, {0x11, 0x22, 0x33, 0x44, 0, 0, 0, 0}, GATAS::CombinedRadioRx::None, false, 1, 0};
 GATAS::RadioParameters parameters{&ognLinkConfig, &GATAS::RadioParameters::DEFAULT, 868200000, 0};
 struct Fixture
 {
@@ -181,11 +183,11 @@ TEST_CASE("LR2021 reads use separate command and response CS transactions")
 TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
 {
     Fixture f;
-    const GATAS::RfConfig rf{GATAS::Modulation::OOK, 1'090'000'000, 0, 0, 3'076'000, 2'000'000, 0, 0, GATAS::RadioCapability::Ook1090};
-    const GATAS::LinkLayerConfig adsb{10, GATAS::ConspicuityProtocol::ADSB, true, 14, 0, 0, 0, {0}, GATAS::CombinedRadioRx::None, true};
-    const GATAS::RadioParameters profile{&adsb, &rf, rf.baseFrequency, 0};
+    const auto &slot = CountryRegulations::ADSB_RX_TIMESLOT;
+    const GATAS::RadioParameters profile{&slot.radioConfig, &slot.rfConfig, slot.rfConfig.baseFrequency, 0};
     f.radio.configure(profile, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(std::vector<uint8_t>{2, 0, 0x40, 0xf8, 0x14, 0x80} == command(0x0200));
     REQUIRE(command(0x0281) == std::vector<uint8_t>{2, 0x81, 0, 0x1e, 0x84, 0x80, 0, 0, 0});
     REQUIRE(command(0x0282) == std::vector<uint8_t>{2, 0x82, 0, 16, 0, 0, 28, 0});
     REQUIRE(command(0x0284) == std::vector<uint8_t>{2, 0x84, 0, 0, 0, 0, 0x80});
@@ -224,10 +226,11 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
 TEST_CASE("LR2021 drains complete OOK captures and leaves partial captures for the next completion")
 {
     Fixture f;
-    const GATAS::RfConfig rf{GATAS::Modulation::OOK, 1'090'000'000, 0, 0, 3'076'000, 2'000'000, 0, 0, GATAS::RadioCapability::Ook1090};
-    const GATAS::LinkLayerConfig adsb{10, GATAS::ConspicuityProtocol::ADSB, true, 14, 0, 0, 0, {0}, GATAS::CombinedRadioRx::None, true};
+    const auto &rf = CountryRegulations::Adsb1090;
+    const auto &adsb = CountryRegulations::PROTOCOL_ADSB;
     f.radio.configure({&adsb, &rf, rf.baseFrequency, 0}, false, 0);
     f.radio.listen();
+    REQUIRE(0 == commandCount(0x020a));
     REQUIRE(std::vector<uint8_t>{2, 0x0c, 0xff, 0xff, 0xff} == command(0x020c));
     RadioTest::reset();
     const std::vector<uint8_t> capture{0x95, 0xa6, 0x65, 0x55, 0x69, 0x59, 0x56, 0xa6,
@@ -252,6 +255,46 @@ TEST_CASE("LR2021 drains complete OOK captures and leaves partial captures for t
     REQUIRE(0 == commandCount(0x011e)); // No FIFO clear between captures.
     REQUIRE(0 == commandCount(0x020c)); // No RX restart.
     REQUIRE(RadioTest::response.size() == RadioTest::responseOffset);
+}
+
+TEST_CASE("LR2021 queues a full ADS-B FIFO burst with room for Manchester decoding")
+{
+    Fixture f;
+    const auto &rf = CountryRegulations::Adsb1090;
+    f.radio.configure({&CountryRegulations::PROTOCOL_ADSB, &rf, rf.baseFrequency, 0}, false, 0);
+    f.radio.listen();
+    RadioTest::reset();
+    lrReply({0, 28, 80, 80, 0, 0});
+    lrReply({1, 0}); // 256 bytes contain nine captures and four trailing bytes.
+    // After Manchester decoding and OOK inversion the first byte is 0 through 8.
+    for (uint8_t low : {0x55, 0x56, 0x59, 0x5a, 0x65, 0x66, 0x69, 0x6a, 0x95})
+    {
+        RadioTest::response.insert(RadioTest::response.end(), {0x55, low});
+        RadioTest::response.insert(RadioTest::response.end(), 26, 0x55);
+    }
+    f.radio.receiveOOKPacket();
+    REQUIRE_FALSE(f.radio.hasHalError());
+    CHECK(9 == f.radio.received());
+    CHECK(9 == commandCount(0x0001));
+
+    struct Receiver : etl::message_router<Receiver, GATAS::RadioRxManchesterMsg>
+    {
+        unsigned frames = 0;
+        void on_receive(const GATAS::RadioRxManchesterMsg &msg)
+        {
+            REQUIRE(GATAS::ConspicuityProtocol::ADSB == msg.protocol);
+            REQUIRE(14 == msg.lengthBytes);
+            REQUIRE(frames == msg.frame.get()[0]);
+            ++frames;
+        }
+        void on_receive_unknown(const etl::imessage &) {}
+    } receiver;
+    f.bus.subscribe(receiver);
+    REQUIRE(GATAS::PostConstruct::OK == f.queue.postConstruct());
+    REQUIRE(nullptr != RadioTest::createdTask);
+    REQUIRE_THROWS_AS(RadioTest::createdTask(&f.queue), RadioTest::EndTask);
+    f.bus.unsubscribe(receiver);
+    REQUIRE(9 == receiver.frames);
 }
 
 TEST_CASE("LR2021 drains fixed GFSK captures without consuming a partial packet")
@@ -412,19 +455,70 @@ TEST_CASE("HAL failures release CS and stop the operation")
     }
     REQUIRE(f.radio.hasHalError());
 }
+TEST_CASE("LR2021 programs the scheduled receive profiles")
+{
+    Fixture f;
+    using R = CountryRegulations;
+    const auto receive = [&](const GATAS::LinkLayerConfig &link, const GATAS::RfConfig &rf)
+    {
+        f.radio.configure({&link, &rf, rf.baseFrequency, 0}, false, 0);
+        f.radio.listen();
+        REQUIRE_FALSE(f.radio.hasHalError());
+        REQUIRE(std::vector<uint8_t>{2, 0x0c, 0xff, 0xff, 0xff} == command(0x020c));
+    };
+    SECTION("FANET")
+    {
+        receive(R::PROTOCOL_FANET, R::Europe_lora);
+        REQUIRE(std::vector<uint8_t>{2, 0x20, 0x75, 0x10} == command(0x0220));
+        REQUIRE(std::vector<uint8_t>{2, 0x21, 0, 12, 200, 2} == command(0x0221));
+        REQUIRE(std::vector<uint8_t>{2, 0x23, 0xf1} == command(0x0223));
+        REQUIRE(1 == commandCount(0x020a));
+        return;
+    }
+    SECTION("ADS-L O-band HDR")
+    {
+        receive(R::PROTOCOL_ADSLO_HDR, R::Europe_hdr);
+        REQUIRE(std::vector<uint8_t>{2, 0x40, 0, 3, 0x0d, 0x40, 5, 0x52, 0, 0xc3, 0x50} == command(0x0240));
+        REQUIRE(std::vector<uint8_t>{2, 0x41, 0, 16, 8, 1, 0, 202, 0} == command(0x0241));
+        REQUIRE(std::vector<uint8_t>{2, 0x44, 0, 0, 0, 0, 0, 0, 0x2d, 0xd4, 0x90} == command(0x0244));
+        REQUIRE(1 == commandCount(0x020a));
+        return;
+    }
+    uint8_t length = 52;
+    SECTION("FLARM")
+    {
+        receive(R::PROTOCOL_FLARM, R::Europe_m);
+        REQUIRE(std::vector<uint8_t>{2, 0x44, 0, 0x99, 0xa5, 0xa9, 0x55, 0x66, 0x65, 0x96, 0xb8} == command(0x0244));
+    }
+    SECTION("OGN")
+    {
+        receive(R::PROTOCOL_OGN, R::Europe_m);
+        REQUIRE(std::vector<uint8_t>{2, 0x44, 0, 0x66, 0x55, 0xa5, 0x96, 0x99, 0x96, 0x5a, 0xb8} == command(0x0244));
+    }
+    SECTION("ADS-L M-band")
+    {
+        receive(R::PROTOCOL_ADSL, R::Europe_m);
+        length = 50;
+        REQUIRE(std::vector<uint8_t>{2, 0x44, 0, 0, 0, 0x99, 0x95, 0xa6, 0x9a, 0x65, 0xa8} == command(0x0244));
+    }
+    REQUIRE(std::vector<uint8_t>{2, 0x40, 0, 1, 0x86, 0xa0, 5, 0x52, 0, 0xc3, 0x50} == command(0x0240));
+    REQUIRE(std::vector<uint8_t>{2, 0x41, 0, 16, 8, 0, 0, length, 0} == command(0x0241));
+    REQUIRE(0 == commandCount(0x020a));
+}
+
 TEST_CASE("FSK translation keeps the SX1262 wire format")
 {
     Fixture f;
     f.radio.configure(parameters, true, 26);
     REQUIRE_FALSE(f.radio.hasHalError());
-    // Verified against Semtech LR20xx command definitions: SetPacketParams / SetSyncWord.
+    REQUIRE(std::vector<uint8_t>{2, 0x44, 0, 0, 0, 0, 0x11, 0x22, 0x33, 0x44, 0xa0} == command(0x0244));
     REQUIRE(command(0x0241) == std::vector<uint8_t>{0x02,0x41,0,16,8,0,0,52,0});
     REQUIRE(command(0x0240) == std::vector<uint8_t>{0x02,0x40,0,1,0x86,0xa0,5,0x52,0,0xc3,0x50});
     RadioTest::writes.clear();
     f.radio.configure(parameters, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(command(0x0241)[7] == 52);
-    REQUIRE(command(0x0244) == std::vector<uint8_t>{2,0x44,0x22,0x33,0x44,0,0,0,0,0,0x98});
+    REQUIRE(std::vector<uint8_t>{2, 0x44, 0, 0, 0, 0, 0, 0x22, 0x33, 0x44, 0x98} == command(0x0244));
 }
 
 TEST_CASE("variable FSK length and LoRa coding rate are restored for RX")
@@ -438,7 +532,7 @@ TEST_CASE("variable FSK length and LoRa coding rate are restored for RX")
     f.radio.configure(values, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(command(0x0241)[5] == 1); // SX126x-compatible eight-bit length header
-    REQUIRE(command(0x0241)[7] == 202);
+    REQUIRE(202 == command(0x0241)[7]);
     RadioTest::writes.clear();
     auto rf = GATAS::RadioParameters::DEFAULT;
     rf.mode = GATAS::Modulation::LORA;
@@ -829,7 +923,7 @@ namespace
 class TestSx1262 : public Sx1262
 {
 public:
-    explicit TestSx1262(etl::imessage_bus &bus, Spi &spi) : Sx1262(bus, pins(), 0, true, false, 0) { spiHall = &spi; }
+    explicit TestSx1262(etl::imessage_bus &bus, Spi &spi, bool groundStation = false) : Sx1262(bus, pins(), 0, true, groundStation, 0) { spiHall = &spi; }
     using Sx1262::listen;
     using Sx1262::receiveGFSKPacket;
     using Sx1262::receiveLORAPacket;
@@ -850,6 +944,76 @@ const std::vector<uint8_t> &sxCommand(uint8_t opcode)
     throw std::runtime_error("missing SX1262 opcode");
 }
 }
+TEST_CASE("SX1262 ground station mode changes the RX offset and keeps the variable GFSK limit")
+{
+    Fixture f;
+    const bool groundStation = GENERATE(false, true);
+    TestSx1262 sx(f.bus, f.spi, groundStation);
+    const auto &link = CountryRegulations::PROTOCOL_ADSLO_HDR;
+    const auto &rf = CountryRegulations::Europe_hdr;
+    sx.configure({&link, &rf, rf.baseFrequency, 0}, false, 0);
+    REQUIRE_FALSE(sx.hasHalError());
+    const uint8_t rxBase = groundStation ? 202 : 54;
+    REQUIRE(std::vector<uint8_t>{0x8f, 0, rxBase} == sxCommand(0x8f));
+    REQUIRE(202 == sxCommand(0x8c).at(7));
+}
+
+TEST_CASE("Both GFSK drivers follow the configured HDR bandwidth")
+{
+    Fixture f;
+    TestSx1262 sx(f.bus, f.spi);
+    auto rf = CountryRegulations::Europe_hdr;
+    uint8_t sxBandwidth = 0x0a;
+    uint8_t lrBandwidth = 0x52;
+    SECTION("Established 234.3 kHz profile")
+    {
+        REQUIRE(234300 == rf.channelBandwidth);
+    }
+    SECTION("Wider 312 kHz profile")
+    {
+        rf.channelBandwidth = 312000;
+        sxBandwidth = 0x19;
+        lrBandwidth = 0x99;
+    }
+    const GATAS::RadioParameters profile{&CountryRegulations::PROTOCOL_ADSLO_HDR, &rf, rf.baseFrequency, 0};
+    sx.configure(profile, false, 0);
+    REQUIRE_FALSE(sx.hasHalError());
+    REQUIRE(sxBandwidth == sxCommand(0x8b).at(5));
+    REQUIRE(202 == sxCommand(0x8c).at(7));
+    f.radio.configure(profile, false, 0);
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(lrBandwidth == command(0x0240).at(7));
+}
+
+TEST_CASE("RX length checks follow the link profile independently of protocol")
+{
+    auto link = CountryRegulations::PROTOCOL_ADSLO_HDR;
+    REQUIRE_FALSE(link.validRxLength(6));
+    REQUIRE(link.validRxLength(8));
+    link.configuredProtocol = GATAS::ConspicuityProtocol::FANET;
+    REQUIRE_FALSE(link.validRxLength(6));
+    link.rxLengthMultiple = 1;
+    REQUIRE(link.validRxLength(6));
+    REQUIRE(link.validRxLength(5));
+    REQUIRE_FALSE(link.validRxLength(3));
+    link.manchester = true;
+    REQUIRE_FALSE(link.validRxLength(5));
+}
+
+TEST_CASE("LR2021 programs OOK from the link settings independently of protocol")
+{
+    Fixture f;
+    const auto &rf = CountryRegulations::Adsb1090;
+    auto link = CountryRegulations::PROTOCOL_ADSB;
+    link.configuredProtocol = GATAS::ConspicuityProtocol::OGN;
+    link.packetLength = 7;
+    link.ookPreamble = 0x1234;
+    f.radio.configure({&link, &rf, rf.baseFrequency, 0}, false, 0);
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(14 == command(0x0282).at(6));
+    REQUIRE(std::vector<uint8_t>{2, 0x88, 0x12, 0x34, 15, 0, 0} == command(0x0288));
+}
+
 TEST_CASE("SX1262 still configures Manchester packet length and RX sync after extraction")
 {
     Fixture f;

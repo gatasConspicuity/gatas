@@ -44,67 +44,50 @@ void ADSBDecoder::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 
 void ADSBDecoder::on_receive(const GATAS::RadioRxMsg &msg)
 {
-    if (msg.protocol == GATAS::ConspicuityProtocol::ADSB)
-    {
-        processAdsbData(msg.frame.get(), msg.lengthBytes, msg.ingress, msg.rssidBm);
-    }
+    processAdsbData(msg);
 }
 
 void ADSBDecoder::on_receive(const GATAS::RadioRxManchesterMsg &msg)
 {
-    if (msg.protocol != GATAS::ConspicuityProtocol::ADSB)
-    {
-        return;
-    }
-
-    const size_t length = msg.lengthBytes;
-    if (length != 7 && length != ADSB::MAX_MODE_S_PACKET_BYTES)
-    {
-        return;
-    }
-
-    uint8_t correctedData[ADSB::MAX_MODE_S_PACKET_BYTES]{};
-    std::memcpy(correctedData, msg.frame.get(), length);
-
-    const int correctedBits = ADSB::Correct(
-        etl::span<uint8_t>(correctedData, length),
-        msg.errorSpan());
-    if (correctedBits > 0)
-    {
-        statistics.correctedFrames += 1;
-    }
-
-    processAdsbData(correctedData, length, msg.ingress, msg.rssidBm);
+    processAdsbData(msg, msg.errorSpan());
 }
 
-void ADSBDecoder::processAdsbData(const uint8_t *data, size_t length, GATAS::TrafficIngress ingress, int16_t rssiDbm)
+void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors)
 {
-    if (data == nullptr || (length != 7 && length != GATAS::MAX_MODE_S_MESSAGE_LENGTH))
+    const auto *data = msg.frame.get();
+    const auto length = msg.lengthBytes;
+    if (msg.protocol != GATAS::ConspicuityProtocol::ADSB || data == nullptr ||
+        (length != 7 && length != GATAS::MAX_MODE_S_MESSAGE_LENGTH))
     {
         return;
     }
 
-    uint8_t paddedData[GATAS::MAX_MODE_S_MESSAGE_LENGTH]{};
-    for (size_t i = 0; i < length; ++i)
+    // Only flagged bits can be corrected. Keep candidates with a damaged DF field.
+    uint8_t correctedData[GATAS::MAX_MODE_S_MESSAGE_LENGTH];
+    const uint8_t differingBits = (data[0] ^ (17u << 3)) & 0xf8;
+    if (length == sizeof(correctedData) && !errors.empty() && (differingBits & ~errors[0]) == 0)
     {
-        paddedData[i] = data[i];
+        std::memcpy(correctedData, data, length);
+        if (ADSB::Correct(etl::span<uint8_t>(correctedData, length), errors) > 0)
+        {
+            ++statistics.correctedFrames;
+            data = correctedData;
+        }
+    }
+
+    // Other Mode S formats can use overlaid parity and would inflate CRC errors.
+    if ((data[0] >> 3) != 17)
+    {
+        ++statistics.nonDf17;
+        return;
+    }
+    if (length != GATAS::MAX_MODE_S_MESSAGE_LENGTH)
+    {
+        return;
     }
 
     mode_s_msg mm;
-    // Two phase decoder to first decode the address.. when not in ignoredAirplanes continue decoding
-    mode_s_decode_phase1(&state, &mm, paddedData);
-
-    const size_t expectedLength = ADSB::isLongModeSPacket(mm.msgtype) ? 14 : 7;
-    if (length != expectedLength)
-    {
-        return;
-    }
-
-    if (mm.msgtype != 17 && mm.msgtype != 5 && mm.msgtype != 21)
-    {
-        return;
-    }
-
+    mode_s_decode_phase1(&state, &mm, data);
     if (!mm.crcok)
     {
         statistics.crcErrors += 1;
@@ -124,7 +107,7 @@ void ADSBDecoder::processAdsbData(const uint8_t *data, size_t length, GATAS::Tra
 
         mode_s_decode_phase2(&state, &mm);
 
-        if (!adsbDataCollector.acceptsIngress(mm.aa, ingress))
+        if (!adsbDataCollector.acceptsIngress(mm.aa, msg.ingress))
         {
             return;
         }
@@ -135,18 +118,7 @@ void ADSBDecoder::processAdsbData(const uint8_t *data, size_t length, GATAS::Tra
             return;
         }
 
-        adsbDataCollector.current().positionIngress = ingress;
-
-        if (mm.msgtype == 5 || mm.msgtype == 21)
-        {
-            adsbDataCollector.updateSquawk(mm.identity);
-            return;
-        }
-
-        if (mm.msgtype != 17)
-        {
-            return;
-        }
+        adsbDataCollector.current().positionIngress = msg.ingress;
 
         /**
          * https://mode-s.org/decode/content/ads-b/1-basics.html
@@ -162,7 +134,7 @@ void ADSBDecoder::processAdsbData(const uint8_t *data, size_t length, GATAS::Tra
             {
                 adsbDataCollector.current().pressureAlt = adsbDataCollector.pressureAltitudeAt(usTime);
                 // Dump1090 AVR frames carry no signal-strength measurement.
-                const int16_t positionRssiDbm = ingress == GATAS::TrafficIngress::Dump1090 ? INT16_MIN : rssiDbm;
+                const int16_t positionRssiDbm = msg.ingress == GATAS::TrafficIngress::Dump1090 ? INT16_MIN : msg.rssidBm;
                 if (mm.fflag)
                 {
                     adsbDataCollector.updateRawOdd(mm.raw_latitude, mm.raw_longitude, positionRssiDbm);
@@ -311,6 +283,7 @@ void ADSBDecoder::getData(etl::string_stream &stream, const etl::string_view pat
     (void)path;
     stream << "{";
     stream << "\"crcErrors\":" << statistics.crcErrors;
+    stream << ",\"nonDf17\":" << statistics.nonDf17;
     stream << ",\"correctedFrames\":" << statistics.correctedFrames;
     stream << ",\"adsbDataCollectorSize\":" << adsbDataCollector.size();
     stream << ",\"adsbDataCollectorFull\":" << statistics.knownAircraftFull;

@@ -12,13 +12,6 @@ namespace ADSB
     constexpr size_t MAX_MODE_S_PACKET_BYTES = 14;
     constexpr size_t MAX_CORRECTABLE_BITS = 6;
 
-    inline bool isLongModeSPacket(uint8_t downlinkFormat)
-    {
-        return downlinkFormat == 16 || downlinkFormat == 17 ||
-               downlinkFormat == 19 || downlinkFormat == 20 ||
-               downlinkFormat == 21;
-    }
-
     inline uint32_t readParity(etl::span<const uint8_t> packet)
     {
         const size_t parityOffset = packet.size() - 3;

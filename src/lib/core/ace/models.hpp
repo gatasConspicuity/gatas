@@ -515,13 +515,27 @@ namespace GATAS
         uint8_t pcId; // Internally used to opnise tranceiver state
         GATAS::ConspicuityProtocol configuredProtocol;
         bool manchester;                 // True when data is manchester encoded
-        uint8_t packetLength;            // Total packet length including CRC, but when left to zero. THe protocol send the packet length
+        uint8_t packetLength;            // Bytes including CRC before Manchester encoding, zero for variable length
         uint8_t txPreambleLength;        // Preamble length in bits during transmission
-        uint8_t syncLength;              // Length of the sync word in bytes
-        uint8_t syncSkipInRxLength;      // When setting the receiver, skip n bytes from the sync
+        uint8_t syncLength;              // Length of the sync word in bits
+        uint8_t syncSkipInRxLength;      // Sync bits to skip on RX
         etl::array<uint8_t, 8> syncWord; // Sync word for RX/TX depending on the mode we only take portion or full sync
         CombinedRadioRx combinedRx = CombinedRadioRx::None;
         bool invertManchesterDecodedBits = false; // Invert decoded bits for OOK Mode S chip polarity
+
+        uint8_t rxLengthMultiple; // Required alignment of the received payload in bytes
+        uint16_t ookPreamble;     // 16 raw chips for the OOK preamble detector
+
+        constexpr uint16_t encodedPacketLength() const
+        {
+            return packetLength * (manchester ? 2 : 1);
+        }
+
+        constexpr bool validRxLength(uint16_t length) const
+        {
+            return length >= 4 && (!manchester || length % 2 == 0) &&
+                   rxLengthMultiple != 0 && length % rxLengthMultiple == 0;
+        }
 
         constexpr GATAS::ConspicuityProtocol protocol() const
         {

@@ -33,7 +33,7 @@ private:
     } statistics;
 
     TaskHandle_t taskHandle;
-    etl::queue_mpmc_mutex<GATAS::DataFrame, 2, etl::memory_model::MEMORY_MODEL_SMALL> dataQueue;
+    etl::queue_mpmc_mutex<GATAS::DataFrame, GATAS::RX_FRAME_QUEUE_SIZE, etl::memory_model::MEMORY_MODEL_SMALL> dataQueue;
 
     static void radioQueueTaskTrampoline(void *arg);
     void radioQueueTask(void *arg);

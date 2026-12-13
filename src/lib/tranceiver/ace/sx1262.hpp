@@ -12,11 +12,12 @@ class Sx1262 : public AbstractTransceiver {
     RxCounts consumedRxCounts;
     bool pendingRxRead = false;
     bool pendingLoraCrcError = false;
-    // SInce the SX1262 only has a buffer of 256 bytes, we offset the RX buffer such that we can receive large frames
-    // Maximum size of ADSL TrafficUplink is 200bytes whuch would be the maximum we could receive or transmit
-    // This means using this configurationw e can never have one tranceiver send and receive ADSL large frames.
-    static constexpr uint8_t GROUNDSTATION_RX_BASE = 202; // Largest frame is 25 byte -> 50 in manchester But ADS-L doc seems to speak of 217 bytes
+    // Byte offsets in the shared 256-byte buffer. Ground stations reserve more space before RX for outgoing frames.
+    static constexpr uint8_t TX_BASE = 0;
+    static constexpr uint8_t GROUNDSTATION_RX_BASE = 202;
     static constexpr uint8_t DEFAULT_RX_BASE = 54;
+
+    static constexpr uint8_t MAX_VARIABLE_GFSK_RX_BYTES = 202;
 
     // ************************************************************************************
     // 13.1.14.1 SetPaConfig
@@ -88,7 +89,7 @@ class Sx1262 : public AbstractTransceiver {
             {
                     .preamble_len_in_symb = 12,
                     .header_type = SX126X_LORA_PKT_EXPLICIT,
-                    .pld_len_in_bytes = GROUNDSTATION_RX_BASE, // Based on Uplink ADSL Size so they can be teh same size, that's all
+                    .pld_len_in_bytes = 0, // Set by configureLoraPacket for each RX or TX.
                     .crc_is_on = true, // LoRa hardware payload CRC (including FANET).
                     .invert_iq_is_on = false,
             };

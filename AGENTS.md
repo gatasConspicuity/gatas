@@ -149,6 +149,7 @@ Firmware code favors fixed-size containers and predictable memory behavior. Pref
 
 ## Testing Notes
 
+- Keep device tests, simulators, monitoring tools and test procedures under `testing/`. Update [the testing index](testing/README.md) when adding or moving them.
 - Desktop tests use Catch2 with mocks in `src/lib/mocks/` for FreeRTOS, pico-sdk, and hardware APIs.
 - Top-level desktop test aggregation is defined in `src/CMakeLists.txt`.
 - When changing a module that already has tests, run the relevant existing tests. Add or update focused coverage when a behavior change or regression needs it.

@@ -5,7 +5,7 @@
 
 [<img src="doc/img/Discord-Logo-Blurple.png" height="45px">](https://discord.gg/J6mXTcWndS)
 
-[📋 Changelog](./CHANGELOG.md) | [🎯 Wiki](https://gatasconspicuity.github.io/gatasDoc/)
+[📋 Changelog](./CHANGELOG.md) | [🎯 Wiki](https://gatasconspicuity.github.io/gatasDoc/) | [Testing](testing/README.md)
 
 GATAS is a conspicuity device for general aviation. It transmits and receives OGN, FLARM, ADS-L, and
 FANET, and can receive additional ADS-B traffic through GATAS Connect. It forwards traffic to

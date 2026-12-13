@@ -422,6 +422,50 @@ TEST_CASE("ADSB decoder accepts complete DF17 frames from the radio bus")
     REQUIRE(decoder.adsbDataCollector.size() == 1);
 }
 
+TEST_CASE("ADSB decoder separates other formats from DF17 CRC failures after correction")
+{
+    etl::message_bus<4> radioBus;
+    MockConfig config{radioBus};
+    ADSBDecoder decoder{radioBus, config, ownshipState};
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(GATAS::PostConstruct::OK == decoder.postConstruct());
+    decoder.start();
+
+    auto &pool = BaseModule::getGlobalPool();
+    auto send = [&](uint8_t first, uint8_t mask, size_t length = 14)
+    {
+        const uint8_t sample[]{first, 0x40, 0x62, 0x1d, 0x58, 0xc3, 0x82, 0xd6, 0x90, 0xc8, 0xac, 0x28, 0x63, 0xa7};
+        auto *frame = static_cast<uint8_t *>(pool.alloc(length));
+        auto *errors = static_cast<uint8_t *>(pool.alloc(length));
+        REQUIRE(nullptr != frame);
+        REQUIRE(nullptr != errors);
+        etl::copy_n(sample, length, frame);
+        etl::fill_n(errors, length, 0);
+        errors[0] = mask;
+        radioBus.receive(GATAS::RadioRxManchesterMsg{
+            pool, frame, errors, length, 0, 1'090'000'000, GATAS::ConspicuityProtocol::ADSB, -65});
+    };
+
+    send(0xad, 0); // DF21
+    send(0x2d, 0, 7); // DF5
+    send(0xac, 0x20); // Cannot recover DF17 with only this bit flagged.
+    send(0x8d, 0, 7); // Truncated DF17
+    REQUIRE(3 == decoder.statistics.nonDf17);
+    REQUIRE(0 == decoder.statistics.crcErrors);
+    REQUIRE(0 == decoder.adsbDataCollector.size());
+
+    send(0x8c, 0); // DF17 with an unflagged corrupted bit
+    REQUIRE(1 == decoder.statistics.crcErrors);
+    send(0xad, 0x20); // DF17 misread as DF21
+    REQUIRE(1 == decoder.statistics.correctedFrames);
+    REQUIRE(1 == decoder.adsbDataCollector.size());
+    etl::string<512> status;
+    etl::string_stream stream(status);
+    decoder.getData(stream, "");
+    REQUIRE(status.find("\"nonDf17\":3") != status.npos);
+    REQUIRE(status.find("\"crcErrors\":1") != status.npos);
+}
+
 TEST_CASE("Dump1090 Monitor counts frames dropped when the pool is full")
 {
     etl::message_bus<4> bus;

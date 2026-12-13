@@ -103,19 +103,19 @@ public:
     //                                                                                                            txPreambleLength
     //                                                                                                                syncLength SYNC;
     //                                                                                                                    skip sync bits in RX mode
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_NONE          { 0, GATAS::ConspicuityProtocol::NONE,       true,   0, 16, 64, 0, {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}};       // NONE
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_FLARM         { 2, GATAS::ConspicuityProtocol::FLARM,      true,  26, 16, 64, 8, {0x55, 0x99, 0xA5, 0xA9, 0x55, 0x66, 0x65, 0x96}};       // FLARM 0 airtime 6ms
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_OGN           { 3, GATAS::ConspicuityProtocol::OGN,       true,  26, 16, 64, 8, {0xAA, 0x66, 0x55, 0xA5, 0x96, 0x99, 0x96, 0x5A}};       // OGN 1 airtime 6ms <- This seems to be in use 20 Byte packet length :: 6 byte CRC
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_NONE          { 0, GATAS::ConspicuityProtocol::NONE,       true,   0, 16, 64, 0, {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}, GATAS::CombinedRadioRx::None, false, 1, 0};       // NONE
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_FLARM         { 2, GATAS::ConspicuityProtocol::FLARM,      true,  26, 16, 64, 8, {0x55, 0x99, 0xA5, 0xA9, 0x55, 0x66, 0x65, 0x96}, GATAS::CombinedRadioRx::None, false, 1, 0};       // FLARM 0 airtime 6ms
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_OGN           { 3, GATAS::ConspicuityProtocol::OGN,       true,  26, 16, 64, 8, {0xAA, 0x66, 0x55, 0xA5, 0x96, 0x99, 0x96, 0x5A}, GATAS::CombinedRadioRx::None, false, 1, 0};       // OGN 1 airtime 6ms <- This seems to be in use 20 Byte packet length :: 6 byte CRC
 
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_ADSL          { 4, GATAS::ConspicuityProtocol::ADSL_M_BAND,      true,  25, 16, 48, 8, {0x55, 0x99, 0x95, 0xA6, 0x9A, 0x65}};                   // ADSL on normal 0xA9, 0x6A => 0x18 26Byte first byt elength = 25Byte
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_ADSLO_HDR     { 5, GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR, false,   0, 16, 16, 0, {0x2D, 0xD4}};                                           // ADSL on O band HDR
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_FANET         { 7, GATAS::ConspicuityProtocol::FANET,     false, 200, 12,  8, 0, {0xF1}};                                                 // FANET
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_ADSL          { 4, GATAS::ConspicuityProtocol::ADSL_M_BAND,      true,  25, 16, 48, 8, {0x55, 0x99, 0x95, 0xA6, 0x9A, 0x65}, GATAS::CombinedRadioRx::None, false, 1, 0};                   // ADSL on normal 0xA9, 0x6A => 0x18 26Byte first byt elength = 25Byte
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_ADSLO_HDR     { 5, GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR, false,   0, 16, 16, 0, {0x2D, 0xD4}, GATAS::CombinedRadioRx::None, false, 4, 0}; // HDR payloads contain 32-bit words
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_FANET         { 7, GATAS::ConspicuityProtocol::FANET,     false, 200, 12,  8, 0, {0xF1}, GATAS::CombinedRadioRx::None, false, 1, 0};                                                 // FANET
     // Mode S downlink formats have different first bits, so do not hardware-filter on a fixed sync word.
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_ADSB          {10, GATAS::ConspicuityProtocol::ADSB,      true,  14, 0, 0, 0, {0}, GATAS::CombinedRadioRx::None, true};
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_ADSB          {10, GATAS::ConspicuityProtocol::ADSB,      true,  14, 0, 0, 0, {0}, GATAS::CombinedRadioRx::None, true, 1, 0x0285};
 
     // Needs further research I did not get reliable reception yet
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_RX_ADSLFLARM  { 8, GATAS::ConspicuityProtocol::NONE,  true,  29, 16, 16, 0, {0x96, 0xA5}, GATAS::CombinedRadioRx::AdslFlarm};     // works to receive FLARM                                     // ADSL/FLARM RX Sync
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_RX_ADSLOGN    { 9, GATAS::ConspicuityProtocol::NONE,    true,  29, 16, 16, 0, {0x99, 0x95}, GATAS::CombinedRadioRx::AdslOgn};     // ADSL/OGN RX SYNC
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_RX_ADSLFLARM  { 8, GATAS::ConspicuityProtocol::NONE,  true,  29, 16, 16, 0, {0x96, 0xA5}, GATAS::CombinedRadioRx::AdslFlarm, false, 1, 0};     // works to receive FLARM                                     // ADSL/FLARM RX Sync
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_RX_ADSLOGN    { 9, GATAS::ConspicuityProtocol::NONE,    true,  29, 16, 16, 0, {0x99, 0x95}, GATAS::CombinedRadioRx::AdslOgn, false, 1, 0};     // ADSL/OGN RX SYNC
     // Needs further research I did not get reliable reception yet
 
     // Europe

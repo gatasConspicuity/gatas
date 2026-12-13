@@ -22,14 +22,23 @@ inline std::vector<uint32_t> notifications;
 inline size_t notificationIndex = 0;
 inline TickType_t lastWaitTicks = 0;
 inline std::function<void(size_t)> onWake;
+inline TaskFunction_t createdTask = nullptr;
 struct EndTask {};
 inline void reset()
 {
     busy = false; shortTransfer = false; writes.clear(); reads.clear();
     response.clear(); responseOffset = 0; transfers.clear(); notifications.clear(); notificationIndex = 0;
     onWake = {};
+    createdTask = nullptr;
 }
 }
+inline BaseType_t testTaskCreate(TaskFunction_t task, const char *name, configSTACK_DEPTH_TYPE depth,
+                                 void *arg, UBaseType_t priority, TaskHandle_t *handle)
+{
+    RadioTest::createdTask = task;
+    return xTaskCreate(task, name, depth, arg, priority, handle);
+}
+#define xTaskCreate testTaskCreate
 #define GPIO_OUT 1
 #define GPIO_IN 0
 #define GPIO_IRQ_EDGE_RISE 1
