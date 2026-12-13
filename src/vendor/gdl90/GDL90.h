@@ -334,8 +334,6 @@ public:
                                 const etl::span<etl::pair<float, float>> &towers) const;
 
 private:
-    uint16_t crc_table[256];
-    void     crc_init( void );                            // computes crc_table once
     uint16_t crc_compute( const etl::ivector<uint8_t>& unpacked, size_t length ) const;
 
     inline bool error( ) const

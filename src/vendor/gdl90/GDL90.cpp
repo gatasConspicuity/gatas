@@ -4,7 +4,6 @@
 GDL90::GDL90( void )
 {
    abort_on_error = false;
-   crc_init();
 }
 
 GDL90::~GDL90()
@@ -301,17 +300,27 @@ bool GDL90::self_test( void ) const
     return true;
 };
 
-void GDL90::crc_init( void )
+namespace
 {
-    for( uint32_t i = 0; i < 256; i++ )
+struct CrcTable
+{
+    uint16_t values[256]{};
+
+    constexpr CrcTable()
     {
-        uint16_t crc = i << 8;
-        for( uint32_t b = 0; b < 8; b++ )
+        for( uint32_t i = 0; i < 256; i++ )
         {
-            crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+            uint16_t crc = i << 8;
+            for( uint32_t b = 0; b < 8; b++ )
+            {
+                crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+            }
+            values[i] = crc;
         }
-        crc_table[i] = crc;
     }
+};
+
+constexpr CrcTable crc_table{};
 }
 
 uint16_t GDL90::crc_compute( const etl::ivector<uint8_t>& unpacked, size_t length ) const
@@ -319,7 +328,7 @@ uint16_t GDL90::crc_compute( const etl::ivector<uint8_t>& unpacked, size_t lengt
     uint16_t crc = 0;
     for( size_t i = 0; i < length; i++ )
     {
-        crc = crc_table[crc >> 8] ^ (crc << 8) ^ unpacked[i];
+        crc = crc_table.values[crc >> 8] ^ (crc << 8) ^ unpacked[i];
     }
     return crc;
 }
