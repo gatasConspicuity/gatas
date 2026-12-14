@@ -38,12 +38,8 @@ private:
     struct TrackerEntry
     {
         // Next scheduler deadline for emitting this aircraft to downstream consumers.
-        uint32_t sendTime;
+        uint32_t sendTime = 0;
         GATAS::AircraftPositionInfo position;
-
-        TrackerEntry(uint32_t time, const GATAS::AircraftPositionInfo &pos)
-            : sendTime(time), position(pos) {}
-
     };
 
     struct ByDistance
@@ -69,7 +65,7 @@ private:
 
     static bool isExpired(const GATAS::AircraftPositionInfo &position, uint32_t currentTime)
     {
-        return CoreUtils::isUsReached(position.timestamp + MAX_POSITION_INTERPOLATIONS_USEC, currentTime);
+        return CoreUtils::usToReference(position.timestamp + MAX_POSITION_INTERPOLATIONS_USEC, currentTime) <= 0;
     }
 
     void predictPosition(GATAS::AircraftPositionInfo &position,
@@ -93,23 +89,36 @@ private:
     void trimFarthestAircraft()
     {
         constexpr size_t keepCount = SIZE * ADAPTIVE_RADIUS_PERCENTAGE_KEEP / 100;
-        while (trackedAircraft.size() > keepCount)
+        // Keep the farthest entries in descending order. Only four pointers
+        // are needed for 32 tracks. Erasing a map node preserves the others.
+        etl::array<const GATAS::AircraftPositionInfo *, SIZE - keepCount> farthest;
+        size_t count = 0;
+        for (const auto &pair : trackedAircraft)
         {
-            auto farthest = trackedAircraft.begin();
-            for (auto it = trackedAircraft.begin(); it != trackedAircraft.end(); ++it)
+            const auto &position = pair.second.position;
+            if (count == farthest.size() && !ByDistance()(*farthest.back(), position))
             {
-                // ByDistance breaks equal-distance ties by aircraft address.
-                if (ByDistance()(farthest->second.position, it->second.position))
-                {
-                    farthest = it;
-                }
+                continue;
             }
+            if (count < farthest.size())
+            {
+                ++count;
+            }
+            size_t i = count - 1;
+            while (i > 0 && ByDistance()(*farthest[i - 1], position))
+            {
+                farthest[i] = farthest[i - 1];
+                --i;
+            }
+            farthest[i] = &position;
+        }
 
-            // The last removed distance becomes the admission radius. Do not round
-            // down: retained tracks must remain inside it on their next update.
-            adaptiveRadius = farthest->second.position.distanceFromOwn;
-            pathPredictor.remove(farthest->first);
-            trackedAircraft.erase(farthest);
+        adaptiveRadius = farthest.back()->distanceFromOwn;
+        for (const auto *position : farthest)
+        {
+            const auto address = position->address;
+            pathPredictor.remove(address);
+            trackedAircraft.erase(address);
         }
     }
 
@@ -232,8 +241,8 @@ public:
             const bool trackedIsRadio = GATAS::qualifiesForRadioTrafficPriority(trackedPosition.ingress, trackedPosition.protocol);
             const bool incomingIsAdsbOrMlat = position.protocol == GATAS::ConspicuityProtocol::ADSB ||
                                               position.protocol == GATAS::ConspicuityProtocol::MLAT;
-            const bool radioStillFresh = !CoreUtils::isUsReached(it->second.position.timestamp + RADIO_PRIORITY_TIMEOUT_US, time);
-            if (trackedIsRadio && incomingIsAdsbOrMlat && radioStillFresh)
+            if (trackedIsRadio && incomingIsAdsbOrMlat &&
+                !CoreUtils::isUsReached(trackedPosition.timestamp + RADIO_PRIORITY_TIMEOUT_US, time))
             {
                 return false;
             }
@@ -247,16 +256,8 @@ public:
                 return false;
             }
 
-            assignCallsignFromDDB(position);
-            assignSquawkCallsign(position);
-            assignProtocolPrefix(position);
-
-            // Keep the existing output deadline while accepting the latest measurement.
-            // Resetting it on every update lets high-rate input repeatedly claim output
-            // slots and starve other aircraft. sendScheduled() sets the next deadline.
-            // it->second.sendTime = time;
-            it->second.position = position;
-            pathPredictor.update(position);
+            // Preserve the deadline so high-rate updates cannot starve other tracks.
+            storePosition(it->second, position);
             return true;
         }
 
@@ -285,14 +286,26 @@ public:
             return false;
         }
 
-        assignCallsignFromDDB(position);
-        assignSquawkCallsign(position);
-        assignProtocolPrefix(position);
-
-        trackedAircraft.insert({position.address, TrackerEntry(time, position)});
-        pathPredictor.update(position);
+        auto &entry = trackedAircraft[position.address];
+        entry.sendTime = time;
+        storePosition(entry, position);
         return true;
     }
+
+private:
+    void storePosition(TrackerEntry &entry, GATAS::AircraftPositionInfo &position)
+    {
+        if (ddbLookupsEnabledFlag || showSquawkFlag || prefixEnabledFlag)
+        {
+            assignCallsignFromDDB(position);
+            assignSquawkCallsign(position);
+            assignProtocolPrefix(position);
+        }
+        entry.position = position;
+        pathPredictor.update(position);
+    }
+
+public:
 
     /**
      * Assign a callsign from DDB if the callsign field is empty

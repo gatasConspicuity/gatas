@@ -408,3 +408,47 @@ TEST_CASE("AircraftPathPredictor clamps turn rate and normalizes track", "[singl
 
     REQUIRE(predicted.track == 75);
 }
+
+TEST_CASE("AircraftPathPredictor reuses empty slots without retaining cached output", "[single-file]")
+{
+    AircraftPathPredictor<2> predictor;
+    auto first = makePosition(1'000'000, 0, 52.0f, 4.0f, 1000, 0.0f, 20.0f, 0);
+    auto second = makePosition(1'000'000, 1, 53.0f, 5.0f, 1200, 0.0f, 20.0f, 90);
+    REQUIRE(predictor.update(first));
+    REQUIRE(predictor.update(second));
+    REQUIRE(predictor.extrapolatedPos(2'000'000, first).lat > first.lat);
+
+    predictor.remove(0);
+    predictor.remove(0);
+    REQUIRE(predictor.size() == 1);
+    REQUIRE_FALSE(predictor.contains(0));
+    REQUIRE(predictor.contains(1));
+
+    first.lat = 54.0f;
+    REQUIRE(predictor.update(first));
+    REQUIRE(predictor.full());
+    REQUIRE(predictor.extrapolatedPos(2'000'000, first).lat > first.lat);
+}
+
+TEST_CASE("AircraftPathPredictor reclaims all expired slots before distance eviction", "[single-file]")
+{
+    AircraftPathPredictor<3> predictor;
+    auto sample = makePosition(1'000'000, 1, 52.0f, 4.0f, 1000, 0.0f, 20.0f, 0, 1000);
+    REQUIRE(predictor.update(sample));
+    sample.address = 2;
+    REQUIRE(predictor.update(sample));
+    sample.address = 3;
+    sample.timestamp += 1;
+    REQUIRE(predictor.update(sample));
+    REQUIRE(predictor.full());
+
+    sample.address = 4;
+    sample.timestamp = 11'000'000;
+    sample.distanceFromOwn = 2000;
+    REQUIRE(predictor.update(sample));
+    REQUIRE(predictor.size() == 2);
+    REQUIRE_FALSE(predictor.contains(1));
+    REQUIRE_FALSE(predictor.contains(2));
+    REQUIRE(predictor.contains(3));
+    REQUIRE(predictor.contains(4));
+}

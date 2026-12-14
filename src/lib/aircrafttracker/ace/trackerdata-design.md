@@ -161,13 +161,14 @@ with a clearly documented result type and update all callers.
 
 ## 5. Capacity management and radius
 
-When full and unable to reclaim expired tracks, repeatedly scan for the farthest
-track and remove it until only `floor(SIZE * 90 / 100)` remain. The existing
+When full and unable to reclaim expired tracks, select the farthest
+tracks in one pass and remove them in descending order until only
+`floor(SIZE * 90 / 100)` remain. The existing
 `ByDistance` comparator orders by distance first, then address; equal-distance
 cleanup therefore removes the highest address first.
 
-Each removal also removes the matching predictor state and sets the radius to
-that aircraft's stored distance. The final removal leaves the final radius at
+Each removal also removes the matching predictor state. The nearest removed
+track's distance sets the admission radius, which is at
 or beyond every retained track's stored distance. **Do not round this radius
 down or use it to remove all tracks at the boundary.** Either change can destroy
 an entire group of aircraft at similar distances.
@@ -199,6 +200,9 @@ maxPerRound = ceil(stored track count / TIMESLICES)
 ```
 
 It scans map order, skipping expired measurements and deadlines not yet due.
+New entries are filled in place via ETL's `operator[]`. This prepends entries
+within a hash bucket, so colliding addresses can be scheduled in a different
+order than with `insert`.
 For each eligible entry it predicts a copy, invokes the callback, and sets the
 next deadline to `currentTime + 1 second`. It stops when the quota is reached.
 
@@ -236,8 +240,13 @@ Output always starts as a copy of the stored measurement. Prediction must not
 overwrite stored coordinates, distance, or timestamp. Otherwise successive
 outputs could extrapolate previously predicted data and hide the real sample age.
 
-The predictor is a separate bounded cache, not a second authoritative position
-store. Its current integration contract is:
+The predictor uses fixed slots. Lookup and removal scan at most
+`MAX_PREDICTED_AIRCRAFT` slots. A zero history count marks an unused slot,
+so address zero remains valid. Reuse resets the history and prediction cache.
+When several histories tie for farthest, the first slot wins eviction if
+the incoming aircraft is strictly closer.
+
+Its current integration contract is:
 
 - Keep up to three kinematic samples per admitted address; updates invalidate
   cached predictions. Equal timestamps replace the latest sample.
@@ -337,13 +346,12 @@ The design uses fixed-capacity storage and bounded loops:
 | Existing-address lookup/update | Hash lookup and constant policy checks |
 | Scheduled round | Up to `SIZE` entries scanned; predictions bounded by quota |
 | Expiry cleanup | One scan of stored entries |
-| Full-store trimming | `k` scans, where `k = SIZE - floor(SIZE * 90 / 100)` |
+| Full-store trimming | One scan maintaining a sorted list of `k` pointers, where `k = SIZE - floor(SIZE * 90 / 100)` |
 | Nearest-ten selection | One scan plus heap operations on at most ten elements |
 
-At 32 slots, trimming examines 32 + 31 + 30 + 29 = 122 entries. It uses no sorting
-buffer or new allocation. Predictor operations have their own bounded scans;
-these counts are not measured execution-time guarantees. Hash lookup also should
-not be described as a worst-case constant-time guarantee.
+At 32 slots, selection examines 32 entries and uses four temporary pointers
+(16 bytes on RP2040). A full predictor checks expiry and finds its farthest
+history in the same scan. Hash collisions can increase lookup time.
 
 Nearest-ten output uses both a ten-element temporary array and the returned
 fixed-capacity list. Preserve stack and object-size budgets on embedded targets.
@@ -421,3 +429,26 @@ public output assertions and consistent mock clocks in new tests.
 The local review workfile `trackerdata-plan.md` records implementation history
 and deferred work, but is currently Git-ignored. This design document is intended
 to remain with the source and does not require that local workfile to be present.
+
+### RP2040 timing comparison (2026-12-13)
+
+A temporary Release build ran both `1e8b251af` and the fixed-slot version
+on a Pico W at 266 MHz before starting live modules. The benchmark used
+`TrackerData<32, 10, 6>` with default settings, mock ADS-B positions at
+1–32 km in shuffled distance order, and four update passes 250 ms apart.
+Seven paired trials alternated execution order. Each trial accumulated
+32 repetitions with `time_us_32()`, excluding setup and validation.
+
+| Median elapsed time (µs) | Original | Fixed slots |
+| --- | ---: | ---: |
+| Insert one of 32 new tracks | 9.976 | 5.348 |
+| Update one existing track | 5.991 | 3.642 |
+| Admit a 500 m track to a full table, evicting four | 38.156 | 36.812 |
+| Remove one track via an out-of-range update | 1.946 | 2.063 |
+| Expire all 32 tracks in one maintenance call | 33.656 | 36.781 |
+
+Checks covered acceptance counts, retained distances, the 29 km admission
+radius and empty storage after removal. Tracker size fell from 4,016 to
+3,900 bytes. Release linker RAM stayed at 225,368 bytes. Absolute timings
+varied with firmware layout. These paired results apply to the mock workload
+and do not measure live radio throughput or the 32-slot predictor.
