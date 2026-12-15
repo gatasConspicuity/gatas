@@ -31,11 +31,7 @@ public:
             {{GATAS::ConspicuityProtocol::OGN, GATAS::ProtocolMode::RX_TX}}};
     }
 
-    virtual const GATAS::PinTypeMap pinMap(const etl::string_view moduleName, const etl::string_view fallback = etl::string_view()) const override
-    {
-        GATAS::PinTypeMap m;
-        return m;
-    };
+    bool hasSection(etl::string_view) const override { return true; }
 
     virtual bool deleteData(const etl::string_view fullPath) override
     {

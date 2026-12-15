@@ -21,10 +21,11 @@
     import "./components/modules";
     import "./components/gpsstatus";
     import "./components/actionbuttons";
+    import "./components/configurationeditor";
 
     class GaTasMain extends El {
       created() {
-        this.pages = ["session", "modules", "status", "actions"];
+        this.pages = ["session", "modules", "status", "actions", "configuration"];
         this._syncPageFromLocation = () => {
           const requestedPage = window.location.hash.slice(1).split("/")[0];
           store.state.page = this.pages.includes(requestedPage) ? requestedPage : "session";
@@ -48,6 +49,9 @@
             break;
           case "actions":
             pageContent = html`<action-buttons key="actions"></action-buttons>`;
+            break;
+          case "configuration":
+            pageContent = html`<configuration-editor key="configuration"></configuration-editor>`;
             break;
           case "modules":
             pageContent = html`<gatas-modules key="modules"></gatas-modules>`;

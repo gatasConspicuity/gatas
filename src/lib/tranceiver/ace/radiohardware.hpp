@@ -4,6 +4,15 @@
 #include "hardware/spi.h"
 #include "pico/stdlib.h"
 
+struct RadioPins
+{
+    uint8_t cs = UINT8_MAX;
+    uint8_t busy = UINT8_MAX;
+    uint8_t dio1 = UINT8_MAX;
+    uint8_t reset = UINT8_MAX;
+    uint8_t spiDevice = 0;
+};
+
 // Platform transport shared by the chip-specific HALs. The caller owns the SPI
 // lock for the complete operation, including both phases of an LR20xx read.
 class RadioHardware
@@ -18,9 +27,8 @@ protected:
     uint32_t halBusyTimeout = 0;
     uint32_t halSpiErrors = 0;
 public:
-    explicit RadioHardware(const GATAS::PinTypeMap &pins)
-        : csPin(CoreUtils::getPin(pins, GATAS::PinType::CS, UINT8_MAX)), busyPin(CoreUtils::getPin(pins, GATAS::PinType::BUSY, UINT8_MAX)),
-          dio1Pin(CoreUtils::getPin(pins, GATAS::PinType::DIO1, UINT8_MAX)), resetPin(CoreUtils::getPin(pins, GATAS::PinType::RST, UINT8_MAX)) {}
+    explicit RadioHardware(const RadioPins &pins)
+        : csPin(pins.cs), busyPin(pins.busy), dio1Pin(pins.dio1), resetPin(pins.reset) {}
     uint8_t cs() const { return csPin; }
     uint8_t busy() const { return busyPin; }
     SpiModule *spi() { return spiHall; }

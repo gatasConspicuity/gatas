@@ -110,10 +110,10 @@ protected:
     }
 
 public:
-    AbstractGnss(etl::imessage_bus &bus, const etl::string_view name, const GATAS::PinTypeMap &pins, bool softPPS, int32_t softPPSLagUs_, bool usePioSerial_ = true)
+    AbstractGnss(etl::imessage_bus &bus, const etl::string_view name, uint8_t rx, uint8_t tx, uint8_t pps, bool softPPS, int32_t softPPSLagUs_, bool usePioSerial_ = true)
         : BaseModule(bus, name),
-          pioSerial{pins, DEFAULT_GPS_BAUDRATE, PioSerial::CallBackFunction::create<AbstractGnss, &AbstractGnss::processNewSentenceFromISR>(*this)},
-          ppsPin(CoreUtils::pinValue(pins, GATAS::PinType::BUSY)),
+          pioSerial{rx, tx, DEFAULT_GPS_BAUDRATE, PioSerial::CallBackFunction::create<AbstractGnss, &AbstractGnss::processNewSentenceFromISR>(*this)},
+          ppsPin(pps),
           usePioSerial(usePioSerial_),
           softwarebasedPPS(softPPS || ABSTRACT_GNSS_MEASURE_SOFTPPS_LAG),
           softPPSlagUs(softPPSLagUs_)

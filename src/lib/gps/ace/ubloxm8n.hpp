@@ -21,11 +21,9 @@ private:
 
 public:
     static constexpr const etl::string_view NAME = "UbloxM8N";
-    UbloxM8N(etl::imessage_bus &bus, const GATAS::PinTypeMap &pins, bool softPPS) : AbstractGnss(bus, NAME, pins, softPPS, softPPSlagUs)
-    {
-    }
-
-    UbloxM8N(etl::imessage_bus &bus, const Configuration &config) : UbloxM8N(bus, config.pinMap(NAME), config.valueByPath(1, NAME, "softPPS"))
+    UbloxM8N(etl::imessage_bus &bus, const Configuration &config)
+        : AbstractGnss(bus, NAME, config.hardwarePin(NAME, "rx"), config.hardwarePin(NAME, "tx"),
+                       config.hardwarePin(NAME, "pps"), config.valueByPath(1, NAME, "softPPS"), softPPSlagUs)
     {
     }
 

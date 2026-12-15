@@ -3,6 +3,7 @@
 #include <catch2/catch_approx.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include "ace/messagerouter.hpp"
 #include "ace/messages.hpp"
 #include <iostream>
@@ -446,67 +447,23 @@ protocols.4.OGN.mode=RX
         REQUIRE(expect == value);
     }
 
-    SECTION("pinMap")
+    SECTION("hardware configuration getters")
     {
-        SECTION("radio hardware settings do not become GPIO pins")
-        {
-            const auto pins = config.pinMap("Lr2021_0");
-            REQUIRE(4 == pins.size());
-            REQUIRE(20 == pins.at(GATAS::PinType::CS));
-            REQUIRE(21 == pins.at(GATAS::PinType::BUSY));
-            REQUIRE(9 == pins.at(GATAS::PinType::DIO1));
-            REQUIRE(1 == pins.at(GATAS::PinType::DEV));
-            REQUIRE(7 == config.valueByPath(0, "PICO_2RADIO/Lr2021_0", "irqDio"));
-            REQUIRE(-1 == config.valueByPath(0, "PICO_2RADIO/Lr2021_0", "tcxoVoltage"));
-        }
-
-        SECTION("Bmp580 I2C pins")
-        {
-            const auto map = config.pinMap("Bmp580");
-            REQUIRE(map.size() == 2);
-            REQUIRE(map.at(GATAS::PinType::SDA) == 26);
-            REQUIRE(map.at(GATAS::PinType::SCL) == 27);
-        }
-
-        SECTION("valid")
-        {
-            GATAS::PinTypeMap map = config.pinMap("Sx1262_1");
-            REQUIRE(map.size() == 4);
-            REQUIRE(map[GATAS::PinType::BUSY] == 13);
-            REQUIRE(map[GATAS::PinType::CS] == 12);
-            REQUIRE(map[GATAS::PinType::DIO1] == 19);
-            REQUIRE(map[GATAS::PinType::SPI] == 0);
-        }
-
-        SECTION("fallback")
-        {
-            GATAS::PinTypeMap map = config.pinMap("AceSpi_1", "AceSpi");
-            REQUIRE(map.size() == 5);
-            REQUIRE(map[GATAS::PinType::CLK] == 2);
-            REQUIRE(map[GATAS::PinType::MOSI] == 3);
-            REQUIRE(map[GATAS::PinType::MISO] == 4);
-            REQUIRE(map[GATAS::PinType::RST] == 5);
-            REQUIRE(map[GATAS::PinType::SPI] == 0);
-        }
-
-        SECTION("No fallback")
-        {
-            GATAS::PinTypeMap map = config.pinMap("AceSpi_0", "AceSpi");
-            REQUIRE(map.size() == 5);
-            REQUIRE(map[GATAS::PinType::CLK] == 12);
-            REQUIRE(map[GATAS::PinType::MOSI] == 13);
-            REQUIRE(map[GATAS::PinType::MISO] == 14);
-            REQUIRE(map[GATAS::PinType::RST] == 15);
-            REQUIRE(map[GATAS::PinType::SPI] == 10);
-        }
-
-        SECTION("NoPort andInvalidPort")
-        {
-            GATAS::PinTypeMap map = config.pinMap("NoPort");
-            REQUIRE((map.size() == 0));
-            map = config.pinMap("InvalidPort");
-            REQUIRE((map.size() == 0));
-        }
+        REQUIRE(config.hasSection("PICO_2RADIO/Lr2021_0"));
+        REQUIRE_FALSE(config.hasSection("PICO_2RADIO/NoPort"));
+        REQUIRE(20 == config.hardwarePin("Lr2021_0", "cs"));
+        REQUIRE(21 == config.hardwarePin("Lr2021_0", "busy"));
+        REQUIRE(1 == config.hardwareSpiDevice("Lr2021_0"));
+        REQUIRE(18 == config.hardwarePin("UbloxM8N", "pps"));
+        REQUIRE(26 == config.hardwarePin("Bmp580", "sda"));
+        REQUIRE(UINT8_MAX == config.hardwareSpiDevice("Bmp280"));
+        REQUIRE(1 == config.hardwareValue(-1, "AceSpi_0", "spiNum"));
+        REQUIRE(26 == config.hardwareValue(-1, "port5", "ledPin"));
+        REQUIRE(UINT8_MAX == config.hardwarePin("NoPort", "sda"));
+        REQUIRE(0 == config.hardwareSpiDevice("Lr2021_2"));
+        REQUIRE(UINT8_MAX == config.hardwareSpiDevice("Lr2021_3"));
+        REQUIRE(19 == config.hardwarePin("L76B", "pps"));
+        REQUIRE(UINT8_MAX == config.hardwarePin("GpsDisabled", "pps"));
     }
 
     SECTION("value by path")
@@ -867,4 +824,55 @@ TEST_CASE("Pending device actions keep only the latest request", "[compact-devic
         localBus.receive(GATAS::IdleMsg{});
         REQUIRE(receiver.resets == 1);
     }
+}
+
+TEST_CASE("INI lookup distinguishes prefixes, empty values and dotted sections", "[ini]")
+{
+    const GATAS::IniDocument ini(
+        "[board.radio10]\r\ncs=9\r\n[board.radio1]\r\n# cs=0\r\n; cs=1\r\n"
+        "csExtra=3\r\n cs = 7\r\nempty=\r\nclients.10.id=x\r\nclients.1.id=\" a=b \"");
+    REQUIRE(0 == ini.invalidLine());
+    const auto board = ini.section("board");
+    REQUIRE_FALSE(board.get("radio").get("cs").value());
+    const auto radio = board.get("radio1");
+    REQUIRE(7 == radio.get<int>("cs"));
+    REQUIRE(radio.get("empty").value().has_value());
+    REQUIRE(radio.get("empty").value()->empty());
+    REQUIRE(" a=b " == radio.get("clients").get("1").get("id").value().value_or(""));
+    REQUIRE(5 == GATAS::IniDocument("\n[s]\r\n \t \r\n\nbroken").invalidLine());
+    REQUIRE(0 == GATAS::IniDocument("[météo]\nclé=1\n").invalidLine());
+    REQUIRE(4 == GATAS::IniDocument("[s]\nk=\n# k=1\n k =2").invalidLine());
+    REQUIRE(3 == GATAS::IniDocument("[s]\n[t]\n[s]").invalidLine());
+    REQUIRE(0 == GATAS::IniDocument("[s]\nk=1\n[t]\nk=2").invalidLine());
+}
+
+TEST_CASE("INI float conversion requires a complete number", "[ini]")
+{
+    const auto values = GATAS::IniDocument("[s]\na=1e+\nb=.\nc=1e2-3\nd=1e99999999999\ne=-.5e+2\nf=1,2").section("s");
+    CHECK_FALSE(values.get<float>("a"));
+    CHECK_FALSE(values.get<float>("b"));
+    CHECK_FALSE(values.get<float>("c"));
+    CHECK_FALSE(values.get<float>("d"));
+    CHECK(-50.0f == values.get<float>("e"));
+    CHECK_FALSE(values.get<float>("f"));
+}
+
+TEST_CASE("INI edits preserve literal values and account for quotes before writing", "[ini]")
+{
+    char buffer[64] = "[s]\nx=old\n[t]\ny=1";
+    GATAS::IniEditor editor(buffer, std::strlen(buffer), sizeof(buffer));
+    REQUIRE(editor.set("s", "x", " a=b\t"));
+    REQUIRE(editor.set("t", "z", "\"quoted\""));
+    const GATAS::IniDocument ini(buffer);
+    CHECK(" a=b\t" == ini.section("s").get("x").value().value_or(""));
+    CHECK("\"quoted\"" == ini.section("t").get("z").value().value_or(""));
+    CHECK(1 == ini.section("t").get<int>("y"));
+    char exact[13] = "[s]\nx=1\n";
+    GATAS::IniEditor fit(exact, std::strlen(exact), sizeof(exact));
+    REQUIRE(fit.set("s", "x", " a "));
+    CHECK(etl::string_view(exact) == "[s]\nx=\" a \"\n");
+    char tight[12] = "[s]\nx=1\n";
+    GATAS::IniEditor bounded(tight, std::strlen(tight), sizeof(tight));
+    CHECK_FALSE(bounded.set("s", "x", " a "));
+    CHECK(etl::string_view(tight) == "[s]\nx=1\n");
 }

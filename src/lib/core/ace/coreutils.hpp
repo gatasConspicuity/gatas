@@ -699,19 +699,6 @@ namespace CoreUtils
     }
 
     /**
-     * Returns the pin number from the pin map, when not found returns -1 to indicate that
-     */
-    inline uint8_t pinValue(const GATAS::PinTypeMap &pm, const GATAS::PinType &pinName, uint8_t defaultValue = UINT8_MAX)
-    {
-        auto it = pm.find(pinName);
-        if (it != pm.end())
-        {
-            return it->second;
-        }
-        return defaultValue;
-    }
-
-    /**
      * Decide if an aircraft is airborn based on category and speed
      * Own our ownship is a Helicopter or baloon, it's best to indicate we are airborn, even if we don't have an airspeed
      * This is the same for obstacle or slow moving objects. Some EFB's don't show traffic on 'ground', so to ensure
@@ -739,19 +726,4 @@ namespace CoreUtils
         }
     }
 
-    /**
-     * Find a pin number and if not found, return the default
-     * @param pinMap
-     * @param pin
-     * @param defaultNum
-     */
-    inline uint8_t getPin(const GATAS::PinTypeMap &pinMap, GATAS::PinType pin, uint8_t defaultNum)
-    {
-        auto it = pinMap.find(pin);
-        if (it != pinMap.end())
-        {
-            return static_cast<uint8_t>(it->second);
-        }
-        return defaultNum;
-    }
 }

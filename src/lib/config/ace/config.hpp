@@ -18,7 +18,6 @@
 #include "inidocument.hpp"
 #include "inmemorystore.hpp"
 
-typedef std::function<void(const char *NAME, const GATAS::PinTypeMap &map)> LoadModuleCallback;
 
 class Config : public Configuration, public etl::message_router<Config, GATAS::SelectAircraftRequestMsg, GATAS::DeviceActionRequestMsg, GATAS::IdleMsg>
 {
@@ -94,10 +93,7 @@ public:
 
     virtual const GATAS::Config::WifiServiceData wifiService() const override;
 
-    /**
-     * Retreives the pin mapping for a given module, usually used for hardware configurations
-     */
-    virtual const GATAS::PinTypeMap pinMap(const etl::string_view moduleName, const etl::string_view fallback = etl::string_view()) const override;
+    bool hasSection(etl::string_view path) const override;
 
     virtual int valueByPath(int defaultValue, const etl::string_view pathToValue, const etl::string_view key) const override;
 

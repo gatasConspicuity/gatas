@@ -39,31 +39,19 @@ private:
     const uint8_t mosi;
     const uint8_t miso;
     const uint8_t rst;
-    const uint8_t spi;
+    const int spi;
     uint8_t lastBusFrequency;
     SemaphoreHandle_t mutex;
 public:
-    static constexpr const etl::string_view NAME = "AceSpi";
     static constexpr uint8_t MAX_SPI_MODULES = SpiModule::MAX_SPI_MODULES;
     static constexpr etl::array<etl::string_view, MAX_SPI_MODULES> NAMES{"AceSpi_0", "AceSpi_1"};
 
-    // Only fallback to AceSpi for AceSpi_0
-    static const GATAS::PinTypeMap pinMap(const Configuration &config, uint8_t device)
-    {
-        return config.pinMap(NAMES[device], device == 0 ? NAME : etl::string_view());
-    }
-
-    AceSpi(etl::imessage_bus &bus, const GATAS::PinTypeMap &pins, uint8_t device) : SpiModule(bus, SpiModule::NAMES[device]),
-                                                                                   clk(pins.at(GATAS::PinType::CLK)),
-                                                                                   mosi(pins.at(GATAS::PinType::MOSI)),
-                                                                                   miso(pins.at(GATAS::PinType::MISO)),
-                                                                                   rst(CoreUtils::getPin(pins, GATAS::PinType::RST, UINT8_MAX)),
-                                                                                   spi(pins.at(GATAS::PinType::SPI)),
-                                                                                   lastBusFrequency(GATAS_SPI_DEFAULT_BUS_FREQUENCY)
-    {
-    }
-
-    AceSpi(etl::imessage_bus &bus, const Configuration &config, uint8_t device) : AceSpi(bus, pinMap(config, device), device)
+    AceSpi(etl::imessage_bus &bus, const Configuration &config, uint8_t device)
+        : SpiModule(bus, SpiModule::NAMES[device]),
+          clk(config.hardwarePin(NAMES[device], "clk")), mosi(config.hardwarePin(NAMES[device], "mosi")),
+          miso(config.hardwarePin(NAMES[device], "miso")), rst(config.hardwarePin(NAMES[device], "rst")),
+          spi(config.hardwareValue(-1, NAMES[device], "spiNum")),
+          lastBusFrequency(GATAS_SPI_DEFAULT_BUS_FREQUENCY), mutex(nullptr)
     {
     }
 

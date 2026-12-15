@@ -101,14 +101,20 @@ protected:
                                  etl::string_view key, int defaultValue);
 
 public:
-    AbstractTransceiver(etl::imessage_bus &bus, const GATAS::PinTypeMap &pins, uint8_t number,
+    AbstractTransceiver(etl::imessage_bus &bus, const RadioPins &pins, uint8_t number,
                         bool transmit, bool ground, uint32_t offset, etl::string_view name,
                         uint8_t capabilities = GATAS::LEGACY_RADIO_CAPABILITIES,
                         bool schedulerOnly = false)
         : Radio(bus, Radio::NAMES[number]), RadioHardware(pins), moduleName(name),
-          device(CoreUtils::getPin(pins, GATAS::PinType::DEV, 0)), radioNo(number),
+          device(pins.spiDevice), radioNo(number),
           capabilities(capabilities), schedulerOnly(schedulerOnly),
           txEnabled(transmit), groundStation(ground), offsetHz(offset) {}
+    static RadioPins readPins(const Configuration &config, etl::string_view name)
+    {
+        return {config.hardwarePin(name, "cs"), config.hardwarePin(name, "busy"),
+                config.hardwarePin(name, "dio1"), config.hardwarePin(name, "rst"),
+                config.hardwareSpiDevice(name)};
+    }
     static uint8_t readCapabilities(const Configuration &, etl::string_view name,
                                     uint8_t supported = GATAS::LEGACY_RADIO_CAPABILITIES,
                                     uint8_t missingDefault = 0);

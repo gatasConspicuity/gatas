@@ -97,7 +97,7 @@ rtk curl -fsS -X POST -H 'X-Method: DELETE' --data '{}' \
 rtk curl -fsS http://DEVICE/api/Config/aircraft.json
 ```
 
-For any module, first GET `/api/Config/MODULE_NAME.json`, modify only fields relevant to the case, POST valid JSON, then GET the same path. Use names and schemas from the running device or `src/pico/gatas_default_config.json`; do not invent fields.
+For INI firmware, GET `/api/Config/MODULE_NAME.ini`, modify only fields relevant to the case, POST the complete section, then GET the same path. Use names and schemas from the running device or `src/pico/gatas_default_config.ini`; do not invent fields. Older JSON firmware uses `/api/Config/MODULE_NAME.json`.
 
 ## Save RAM configuration to flash
 
@@ -134,7 +134,7 @@ rtk curl -fsS -X POST -H 'Content-Type: application/json' --data '{}' \
 After reconnection:
 
 1. GET `/api/Config.json`; expect `configuration` to be `Default` and `pStoreSize` to be zero.
-2. GET the tested configuration paths and compare them with `src/pico/gatas_default_config.json` for the firmware under test.
+2. GET the tested configuration paths and compare them with the compiled defaults for the firmware under test, including any local INI overlay.
 3. Confirm identity separately: `EraseBr` erases the configuration stores used here but does not imply that the binary identity store or firmware image was erased.
 4. Restore required test configuration explicitly, verify it in RAM, save to flash, reboot, and verify again.
 

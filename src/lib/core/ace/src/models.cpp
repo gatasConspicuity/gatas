@@ -4,38 +4,6 @@
 namespace GATAS
 {
 
-    struct PinMapping
-    {
-        const char *name;
-        PinType type;
-    };
-    constexpr Mapping<PinType, const char *> pinMappings[] =
-        {
-            {PinType::CLK, "CLK"},
-            {PinType::MOSI, "MOSI"},
-            {PinType::MISO, "MISO"},
-            {PinType::RST, "RST"},
-            {PinType::TX, "TX"},
-            {PinType::RX, "RX"},
-            {PinType::BUSY, "BUSY"},
-            {PinType::CS, "CS"},
-            {PinType::O0, "O0"},
-            {PinType::I0, "I0"},
-            {PinType::DIO1, "DIO1"},
-            {PinType::P0, "P0"},
-            {PinType::P1, "P1"},
-            {PinType::P2, "P2"},
-            {PinType::AD0, "AD0"},
-            {PinType::SPI, "SPI"},
-            {PinType::DEV, "DEV"},
-            {PinType::SDA, "SDA"},
-            {PinType::SCL, "SCL"}};
-
-    PinType stringToPinType(const char *str)
-    {
-        return stringToEnum(pinMappings, str, PinType::UNKNOWN);
-    }
-
     constexpr Mapping<AddressType, const char *> addressMappings[] =
         {
             {AddressType::RANDOM, "RANDOM"},

@@ -40,33 +40,6 @@ namespace GATAS
         SPINLOCK_ERROR = 14,          // No spinlock available
     };
 
-    enum class PinType : uint8_t
-    {
-        UNKNOWN,
-        SPI,
-        CLK,
-        MOSI,
-        MISO,
-        RST,
-        TX,
-        RX,
-        BUSY,
-        CS,
-        O0,
-        I0,
-        DIO1,
-        P0,
-        P1,
-        P2,
-        AD0,
-        DEV,
-        SDA,
-        SCL
-    };
-
-    // PinType alias to uint8_t
-    PinType stringToPinType(const char *str);
-
     // Assigments follows closly GDL90 specification
     struct AircraftCategory
     {
