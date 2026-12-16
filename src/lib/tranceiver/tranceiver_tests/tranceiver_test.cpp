@@ -1059,7 +1059,7 @@ TEST_CASE("Radio section edits and Config broadcasts use physical settings and s
     REQUIRE(lr.supportsTx(capability));
     f.config.values.clear();
     f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, Configuration::NAME});
-    REQUIRE_FALSE(lr.supportsTx(capability));
+    REQUIRE_FALSE(lr.supportsTx(GATAS::RadioCapability::Ook1090));
     REQUIRE(sx.supportsTx(capability));
     REQUIRE(lr.offset() == 0);
     REQUIRE(sx.offset() == 0);

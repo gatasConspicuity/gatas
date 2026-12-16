@@ -17,6 +17,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
 configure_file(test.ini test.ini COPYONLY)
+configure_file(malformed.ini malformed.ini COPYONLY)
 
 # Pull in the Catch2 framework.
 FetchContent_Declare(
@@ -38,6 +39,7 @@ endif()
 # These examples use the standard separate compilation
 set( SOURCES_IDIOMATIC_EXAMPLES
    config_test.cpp
+   inidocument_test.cpp
 )
 
 string( REPLACE ".cpp" "" BASENAMES_IDIOMATIC_EXAMPLES "${SOURCES_IDIOMATIC_EXAMPLES}" )
@@ -50,14 +52,17 @@ set( ACE_SOURCE_FILES
         ../../utils/ace/src/moreutils.cpp
         ../../utils/ace/src/cobs.cpp
         ../ace/src/config.cpp
-        ../ace/src/inidocument.cpp
         ../../idle/ace/src/idle.cpp
         ../../gatasconnect/ace/src/gatasconnect.cpp
 )
 
 
 foreach(name ${TARGETS_IDIOMATIC_EXAMPLES})
-  add_executable(${name} ${ACE_SOURCE_FILES} ${name}.cpp)
+  if(name STREQUAL "inidocument_test")
+    add_executable(${name} ../ace/src/inidocument.cpp ${name}.cpp)
+  else()
+    add_executable(${name} ${ACE_SOURCE_FILES} ../ace/src/inidocument.cpp ${name}.cpp)
+  endif()
   target_compile_definitions(${name} PRIVATE $<$<CONFIG:Debug>:GATAS_DEBUG=1>)
 
   # Run test for each target
