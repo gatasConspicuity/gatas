@@ -176,6 +176,24 @@ TEST_CASE("1090 MHz ADS-B is scheduled before GNSS on an OOK-capable receiver on
     REQUIRE(schedule[0].end() == 1000);
     REQUIRE(CountryRegulations::getProtocolTxTimings(CountryRegulations::Zone::ZONE1, ConspicuityProtocol::ADSB).empty());
 
+    auto &ctx = tuner.radioCtxList[1];
+    for (uint8_t extra : {1, 2})
+    {
+        boost[GATAS::radioProtocolIndex(ConspicuityProtocol::ADSB)] = extra;
+        tuner.assignProtocolsImpl(boost);
+        REQUIRE(schedule.size() == size_t(extra + 1));
+        REQUIRE(ctx.selectSlot(0));
+        for (size_t i = 1; i < schedule.size(); ++i)
+        {
+            REQUIRE_FALSE(ctx.selectSlot(i));
+            REQUIRE(ctx.currentProtocolIdx == i);
+        }
+        REQUIRE_FALSE(ctx.selectSlot(0));
+    }
+    ctx.protocolTimings[1].channel = CountryRegulations::Channel::CH01;
+    REQUIRE(ctx.selectSlot(1));
+    REQUIRE(ctx.selectSlot(2));
+
     tuner.configuredProtocols.clear();
     tuner.assignProtocolsImpl(boost);
     REQUIRE(schedule.empty());

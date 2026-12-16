@@ -25,7 +25,7 @@ public:
     using MockConfig::MockConfig;
     GATAS::ConfigString hardware = "PICO_2RADIO";
     etl::optional<GATAS::ConfigString> customCapabilities;
-    GATAS::ConfigString capabilities = "Gfsk868,Lora868,Gfsk915";
+    GATAS::ConfigString capabilities = "[Gfsk868,Lora868,Gfsk915]";
     std::map<std::string, int> values;
     mutable std::vector<std::string> valueReads;
     int valueByPath(int fallback, etl::string_view name, etl::string_view key) const override
@@ -67,7 +67,7 @@ public:
         }
         if (name == "Lr2021_0" || name == "Lr2021_1")
         {
-            return GATAS::ConfigString("Ook1090"); // Stale top-level settings must be ignored.
+            return GATAS::ConfigString("[Ook1090]"); // Stale top-level settings must be ignored.
         }
         return GATAS::ConfigString(fallback);
     }
@@ -94,6 +94,8 @@ class TestLr2021 : public Lr2021
 public:
     using Lr2021::Lr2021;
     using Lr2021::listen;
+    using Lr2021::taskHandle;
+    using Lr2021::TaskState;
     using Lr2021::receiveOOKPacket;
     using Lr2021::receiveGFSKPacket;
     using Lr2021::receiveLORAPacket;
@@ -178,6 +180,25 @@ TEST_CASE("LR2021 reads use separate command and response CS transactions")
     REQUIRE(RadioTest::reads == std::vector<size_t>{2, 2});
 }
 
+TEST_CASE("LR2021 requests RX reconfiguration only when gain or offset changes")
+{
+    Fixture f;
+    f.bus.subscribe(f.radio);
+    f.radio.taskHandle = reinterpret_cast<TaskHandle_t>(0x1234);
+    for (const auto key : {"Lr2021_0/ookGain", "Lr2021_0/offset"})
+    {
+        f.config.values[key] = 7;
+        xTaskNotifyCalled = false;
+        f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, etl::string_view("Lr2021_0")});
+        REQUIRE(xTaskNotifyCalled);
+        REQUIRE(xTaskNotifyulValue == TestLr2021::TaskState::RX_CONFIG_PENDING);
+        xTaskNotifyCalled = false;
+        f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, etl::string_view("Lr2021_0")});
+        REQUIRE_FALSE(xTaskNotifyCalled);
+    }
+    f.radio.taskHandle = nullptr;
+}
+
 TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
 {
     Fixture f;
@@ -205,7 +226,8 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
     for (const int gain : {1, 7, 0, 14})
     {
         f.config.values["Lr2021_0/ookGain"] = gain;
-        f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, etl::string_view("Lr2021_0")});
+        const auto update = gain == 7 ? Configuration::NAME : etl::string_view("Lr2021_0");
+        f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, update});
         REQUIRE(RadioTest::writes.empty());
         f.radio.configure(profile, false, 0);
         const uint8_t expected = gain == 14 ? 13 : gain;
@@ -634,6 +656,26 @@ TEST_CASE("shared transceiver gates TX on GPS and logical slot")
     REQUIRE(radio.queued() == 1);
 }
 
+TEST_CASE("TX disable blocks new frames and lets accepted frames drain")
+{
+    Fixture f;
+    FakeRadio radio(f.bus, f.spi);
+    f.bus.subscribe(radio);
+    radio.fix(true);
+    enqueue(radio);
+    REQUIRE(radio.queued() == 1);
+    f.config.values["FakeRadio/txEnabled"] = 0;
+    f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, Configuration::NAME});
+    REQUIRE_FALSE(radio.supportsTx(GATAS::RadioCapability::Gfsk868));
+    enqueue(radio);
+    REQUIRE(radio.queued() == 1);
+    radio.fix(false);
+    RadioTest::notifications = {4};
+    REQUIRE_THROWS_AS(radio.run(), RadioTest::EndTask);
+    REQUIRE(radio.sends == 1);
+    REQUIRE(radio.queued() == 0);
+}
+
 TEST_CASE("RX packet completion keeps the scheduled slot listening for every modem")
 {
     Fixture f;
@@ -726,6 +768,46 @@ TEST_CASE("RX retries recovery after SPI contention without a fresh interrupt")
     REQUIRE(status.find("\"spiLockTimeouts:err\":1") != status.npos);
 }
 
+TEST_CASE("TX watchdog preserves its remaining budget across backward PPS steps and millisecond wrap")
+{
+    const bool wrap = GENERATE(false, true);
+    Fixture f;
+    FakeRadio radio(f.bus, f.spi);
+    radio.fix(true);
+    enqueue(radio);
+    const auto savedTime = time_us_Value;
+    time_us_Value = wrap ? (uint64_t{UINT32_MAX} - 39) * 1000 : 1'000'000;
+    CoreUtils::setPPS(wrap ? time_us_32() % 1'000'000 : 800'000);
+    RadioTest::notifications = {4, 0, 0, 0, 0};
+    radio.irqEvents = {0, 0};
+    RadioTest::onWake = [&](size_t index)
+    {
+        if (index == 1)
+        {
+            time_us_Value += 40'000;
+        }
+        else if (index == 2 && !wrap)
+        {
+            CoreUtils::setPPS(0); // 1,840 ms back to 1,000 ms.
+        }
+        else if (index == 3)
+        {
+            REQUIRE(RadioTest::lastWaitTicks == pdMS_TO_TICKS(60));
+            time_us_Value += 59'000;
+        }
+        else if (index == 4)
+        {
+            REQUIRE(radio.irqReads == 0);
+            time_us_Value += 1'000;
+        }
+    };
+    REQUIRE_THROWS_AS(radio.run(), RadioTest::EndTask);
+    time_us_Value = savedTime;
+    CoreUtils::setPPS(time_us_32() % 1'000'000);
+    REQUIRE(radio.standbys == 1);
+    REQUIRE(radio.completed() == 0);
+}
+
 TEST_CASE("a receive slot change during TX is applied after transmission completes")
 {
     Fixture f;
@@ -793,7 +875,7 @@ TEST_CASE("transceiver capabilities use the hardware profile and physical name f
 {
     using GATAS::RadioCapability;
     Fixture f;
-    f.config.capabilities = "Gfsk868, Lora868";
+    f.config.capabilities = "[, Gfsk868 , ,\tLora868\t,,]";
     TestLr2021 radio(f.bus, f.config, 1, 0);
     REQUIRE(radio.supportsRx(RadioCapability::Gfsk868));
     REQUIRE(radio.supportsRx(RadioCapability::Lora868));
@@ -802,7 +884,12 @@ TEST_CASE("transceiver capabilities use the hardware profile and physical name f
     REQUIRE(radio.supportsTx(RadioCapability::Gfsk868));
     REQUIRE(radio.supportsTx(RadioCapability::Lora868));
 
-    f.config.capabilities = "Gfsk868,Unknown";
+    f.config.capabilities = "[]";
+    REQUIRE(AbstractTransceiver::readCapabilities(f.config, "Lr2021_1", 0xff, 0xff) == 0);
+    f.config.capabilities = "Gfsk868,Lora868";
+    REQUIRE(AbstractTransceiver::readCapabilities(f.config, "Lr2021_1", 0xff, 0xff) == 0);
+
+    f.config.capabilities = "[Gfsk868,Unknown]";
     TestLr2021 invalid(f.bus, f.config, 1, 0);
     REQUIRE_FALSE(invalid.supportsRx(RadioCapability::Gfsk868));
     REQUIRE_FALSE(invalid.supportsTx(RadioCapability::Gfsk868));
@@ -814,7 +901,7 @@ TEST_CASE("1090 MHz OOK is opt-in and receive only on LR2021")
     Fixture f;
     REQUIRE_FALSE(f.radio.supportsRx(RadioCapability::Gfsk868));
     REQUIRE_FALSE(f.radio.supportsRx(RadioCapability::Ook1090));
-    f.config.capabilities = "Ook1090,Gfsk868";
+    f.config.capabilities = "[Ook1090,Gfsk868]";
     TestLr2021 radio(f.bus, f.config, 1, 0);
     REQUIRE(radio.supportsRx(RadioCapability::Ook1090));
     REQUIRE(radio.supportsRx(RadioCapability::Gfsk868));
@@ -825,8 +912,8 @@ TEST_CASE("LR2021 capabilities can differ by board profile")
 {
     using GATAS::RadioCapability;
     Fixture f;
-    f.config.customCapabilities = GATAS::ConfigString("Gfsk868,Lora868,Gfsk915,Ook1090");
-    f.config.capabilities = "Gfsk868,Ook1090";
+    f.config.customCapabilities = GATAS::ConfigString("[Gfsk868,Lora868,Gfsk915,Ook1090]");
+    f.config.capabilities = "[Gfsk868,Ook1090]";
 
     SECTION("Custom board enables 1090 MHz reception on radio zero")
     {
@@ -850,7 +937,7 @@ TEST_CASE("LR2021 capabilities can differ by board profile")
 TEST_CASE("LR2021 board settings use the selected profile while calibration and TX stay per device")
 {
     Fixture f;
-    f.config.customCapabilities = GATAS::ConfigString("Gfsk868,Ook1090");
+    f.config.customCapabilities = GATAS::ConfigString("[Gfsk868,Ook1090]");
     f.config.values = {
         {"Lr2021_0/offset", 250},
         {"Lr2021_0/txEnabled", 1},
@@ -921,6 +1008,7 @@ class TestSx1262 : public Sx1262
 {
 public:
     explicit TestSx1262(etl::imessage_bus &bus, Spi &spi, bool groundStation = false) : Sx1262(bus, pins(), 0, true, groundStation, 0) { spiHall = &spi; }
+    uint32_t offset() const { return offsetHz; }
     using Sx1262::listen;
     using Sx1262::receiveGFSKPacket;
     using Sx1262::receiveLORAPacket;
@@ -941,6 +1029,42 @@ const std::vector<uint8_t> &sxCommand(uint8_t opcode)
     throw std::runtime_error("missing SX1262 opcode");
 }
 }
+TEST_CASE("Radio section edits and Config broadcasts use physical settings and startup defaults")
+{
+    Fixture f;
+    f.config.customCapabilities = GATAS::ConfigString("[Gfsk868]");
+    TestLr2021 lr(f.bus, f.config, 0, 1);
+    TestSx1262 sx(f.bus, f.spi);
+    f.bus.subscribe(lr);
+    f.bus.subscribe(sx);
+    const auto capability = GATAS::RadioCapability::Gfsk868;
+    f.config.values = {{"Lr2021_0/txEnabled", 1}, {"Lr2021_0/offset", 250},
+                       {"Sx1262_0/txEnabled", 0}, {"Sx1262_0/offset", 500}};
+    f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, etl::string_view("Lr2021_0")});
+    REQUIRE(lr.supportsTx(capability));
+    REQUIRE(lr.offset() == 250);
+    REQUIRE(sx.supportsTx(capability));
+    REQUIRE(sx.offset() == 0);
+
+    f.config.values["Lr2021_0/txEnabled"] = 0;
+    f.config.values["Lr2021_0/offset"] = 750;
+    f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, Configuration::NAME});
+    REQUIRE_FALSE(lr.supportsTx(capability));
+    REQUIRE_FALSE(sx.supportsTx(capability));
+    REQUIRE(lr.offset() == 750);
+    REQUIRE(sx.offset() == 500);
+
+    f.config.values["Lr2021_0/txEnabled"] = 1;
+    f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, Configuration::NAME});
+    REQUIRE(lr.supportsTx(capability));
+    f.config.values.clear();
+    f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, Configuration::NAME});
+    REQUIRE_FALSE(lr.supportsTx(capability));
+    REQUIRE(sx.supportsTx(capability));
+    REQUIRE(lr.offset() == 0);
+    REQUIRE(sx.offset() == 0);
+}
+
 TEST_CASE("SX1262 ground station mode changes the RX offset and keeps the variable GFSK limit")
 {
     Fixture f;

@@ -628,6 +628,25 @@ TEST_CASE("ADS-B ingress and RSSI come from the position pair")
     send(expected == TrafficIngress::Transceiver, "8d407a05272cc371c32ce0944b22"); // A7, same callsign
     send(expected == TrafficIngress::Transceiver, "8d407a055817867d1ce5ecbe8fdd"); // Odd
     send(expected != TrafficIngress::Transceiver, "8d407a0558178312d6eefaca54eb"); // Rejected even frame
+    auto expectedIngress = expected;
+    auto expectedCategory = GATAS::AircraftCategory::ROTORCRAFT;
+    SECTION("A silent feed releases a single cached aircraft without sharing partial reports")
+    {
+        const auto before = time_us_64();
+        const bool onboard = expected != TrafficIngress::Transceiver;
+        time_us_64_SET(before + 5'000'000);
+        send(onboard, "8d407a0558178312d6eefaca54eb", -75);
+        REQUIRE(expected == decoder.adsbDataCollector.current().positionIngress);
+
+        time_us_64_SET(before + 6'000'000);
+        send(onboard, "8d407a059908e102980c93715499", -40);
+        send(onboard, "8d407a0558178312d6eefaca54eb", -75);
+        REQUIRE_FALSE(receiver.received); // The previous feed's odd frame must be discarded.
+        send(onboard, "8d407a055817867d1ce5ecbe8fdd", -65);
+        time_us_64_SET(before);
+        expectedIngress = onboard ? TrafficIngress::Transceiver : TrafficIngress::Dump1090;
+        expectedCategory = GATAS::AircraftCategory::UNKNOWN;
+    }
     SECTION("A velocity report cannot complete a mixed-ingress position pair")
     {
         send(expected == TrafficIngress::Transceiver, "8d407a059908e102980c93715499", -40);
@@ -641,11 +660,11 @@ TEST_CASE("ADS-B ingress and RSSI come from the position pair")
         send(expected == TrafficIngress::Transceiver, "8d407a059908e102980c93715499", -40);
     }
     REQUIRE(receiver.received);
-    REQUIRE(GATAS::AircraftCategory::ROTORCRAFT == receiver.position.aircraftType);
+    REQUIRE(expectedCategory == receiver.position.aircraftType);
     REQUIRE(1097 == receiver.position.pressureAlt); // 3,600 ft
-    REQUIRE(expected == receiver.position.ingress);
+    REQUIRE(expectedIngress == receiver.position.ingress);
     REQUIRE(GATAS::ConspicuityProtocol::ADSB == receiver.position.protocol);
-    REQUIRE((expected == TrafficIngress::Dump1090 ? INT16_MIN : -65) == receiver.rssiDbm);
+    REQUIRE((expectedIngress == TrafficIngress::Dump1090 ? INT16_MIN : -65) == receiver.rssiDbm);
 }
 
 TEST_CASE("ADS-B pressure altitude expires five seconds after the last valid barometric frame")

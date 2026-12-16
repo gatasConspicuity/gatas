@@ -88,7 +88,7 @@ void AircraftTracker::getData(etl::string_stream &stream, const etl::string_view
     {
         if (selected->method == GATAS::PressureSource::PressureSensor)
         {
-            pressureSource = selected->origin == GATAS::BarometricSource::Internal ? "BMP280" : "Mobile";
+            pressureSource = selected->origin == GATAS::BarometricSource::Internal ? "Sensor" : "Mobile";
         }
         else if (selected->method == GATAS::PressureSource::OwnTransponder)
         {
@@ -288,9 +288,17 @@ void AircraftTracker::closest10()
 {
     if (Tx_Struct msg; tXqueue.pop(msg))
     {
-        auto op = ownshipState.location.load();
-        auto aircraft = trackedAircraft.adslUplinkTrigger(op);
-        getBus().receive(GATAS::EgressAircraftPositionsMsg(aircraft, msg.radioParameters, msg.radioNo));
+        constexpr size_t ADS_L_UPLINK_BYTES = GATAS::AdslObandUplinkAircraft::MAX_SIZE * sizeof(GATAS::AircraftPositionInfo);
+        static_assert(ADS_L_UPLINK_BYTES <= GATAS::LARGE_POOL_BLOCK_SIZE, "ADS-L uplink exceeds pool block size");
+
+        auto &pool = getGlobalPool();
+        PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> storage(pool, static_cast<uint8_t *>(pool.alloc(ADS_L_UPLINK_BYTES)));
+        if (storage)
+        {
+            etl::vector_ext<GATAS::AircraftPositionInfo> aircraft(storage.get(), GATAS::AdslObandUplinkAircraft::MAX_SIZE);
+            trackedAircraft.adslUplinkTrigger(ownshipState.location.load(), aircraft);
+            getBus().receive(GATAS::EgressAircraftPositionsMsg(aircraft, msg.radioParameters, msg.radioNo));
+        }
         tXqueue.clear();
     }
 }

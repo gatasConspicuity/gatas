@@ -9,7 +9,7 @@ void Bmp280::start()
 
 void Bmp280::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
-    if (msg.moduleName == Bmp280::NAME)
+    if (msg.appliesTo(Bmp280::NAME))
     {
         compensation = msg.config.valueByPath(0, Bmp280::NAME, "compensation");
     }

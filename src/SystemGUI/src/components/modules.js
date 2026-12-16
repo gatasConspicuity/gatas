@@ -228,7 +228,7 @@ class GaTasModules extends El {
       })
       .then((data) => {
         return store.getModuleData("modules").then((data) => {
-          this.state.enabled = (data ?? "").split(",");
+          this.state.enabled = data;
           return data;
         });
       })
@@ -262,7 +262,7 @@ class GaTasModules extends El {
       this.state.enabled.push(moduleName);
     }
 
-    store.updateModuleData("modules", this.state.enabled.join(",")).then((data) => {
+    store.updateModuleData("modules", this.state.enabled).then((data) => {
       return data;
     });
   }

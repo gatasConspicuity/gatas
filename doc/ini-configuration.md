@@ -1,12 +1,41 @@
 # Firmware configuration in INI
 
-The firmware stores UTF-8 configuration text in retained RAM and writes it to flash on explicit save. Boot tries retained RAM, flash, then the compiled default. It checks the signature and the bounded document before selecting a source. Firmware upgrades from JSON start with INI defaults. Keep the existing firmware and configuration backup for the upgrade test.
+## Upgrading to 4.0.0
+
+Version 4.0.0 requires manual reconfiguration when upgrading from JSON firmware. It cannot load or convert saved JSON profiles.
+
+1. Before upgrading, save your current settings for reference.
+2. After upgrading, open SystemGUI and configure the device again. The standard build starts with the `WAVESHARE_LITE` board and the sample aircraft `XX-XXX`.
+3. Check the board, radio settings, aircraft identity, protocol modes and TX permissions before use.
+4. Select **Flash** to save the settings permanently. Power-cycle the device and verify that the intended profile loads.
+
+The firmware stores UTF-8 INI text in retained RAM. Boot checks retained RAM first, then flash, then the compiled defaults. A warm restart can retain unsaved edits.
 
 The [factory INI](../src/pico/gatas_default_config.ini) was derived from the previous factory JSON. The build embeds a compact copy without comments, leaving room within the 4 KiB store for device settings. Use `src/pico/gatas_local_config.ini` for local build settings. Overlay values replace matching keys in the factory INI.
 
 ## Format
 
-Section and key names are case-sensitive. Each board-specific device has one section, such as `[WAVESHARE_LITE.AceSpi_0]` with a `clk` key. Each aircraft has a section named `aircraft.<id>`. Wi-Fi client records use `clients.0.ssid` and `clients.0.password`, with consecutive indices starting at zero. Aircraft protocol records use keys such as `protocols.0.OGN.mode`. Empty collections use a bare assignment such as `clients =`. Module names and default ports use comma-separated scalar lists.
+Section and key names are case-sensitive. Each board-specific device has one section, such as `[WAVESHARE_LITE.AceSpi_0]` with a `clk` key. Each aircraft has a section named `aircraft.<id>`. Wi-Fi client records use `clients.0.ssid` and `clients.0.password`, with consecutive indices starting at zero. Aircraft protocol records use keys such as `protocols.0.OGN.mode`.
+
+### Lists
+
+Use square brackets for `modules`, `defaultPorts` and `capabilities`, even for one item. The firmware rejects unbracketed lists. Convert older development INI files and local overlays before uploading or building. A stored profile with the old syntax fails validation at boot, so the device tries the next configuration source.
+
+```ini
+[Modules]
+modules = [Ogn1,Flarm,GDLoverUDP]
+
+[GDLoverUDP]
+defaultPorts = [4000]
+ips = []
+
+[PICO_2RADIO.Lr2021_0]
+capabilities = [Gfsk868,Lora868,Gfsk915]
+```
+
+Spaces and tabs around each item are ignored. Empty items are skipped, so `[4000, , 4001]` has two ports. An empty list is `[]`. An explicit `defaultPorts = []` disables configured default ports. Omitting the key retains the fallback port 4000. An unknown or unsupported radio capability invalidates the entire capability list.
+
+For collections of records, use `clients = []`, `ips = []` or `protocols = []` only when empty. Use indexed keys for populated records. Scalar strings such as `pilotname = "Smith, Jane"` retain their commas.
 
 Split assignments at the first equals sign. Spaces and tabs around keys and values are formatting. Whole-line comments start with `#` or `;`. Double quotes around an entire value preserve leading or trailing spaces. Interior quotes are literal, and values containing line breaks are invalid. The scanner accepts LF and CRLF and rejects duplicate keys and sections.
 

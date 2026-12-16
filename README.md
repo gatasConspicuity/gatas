@@ -1,11 +1,13 @@
 # GATAS Conspicuity Device
 
 [![Build GaTas](https://github.com/rvt/openace/actions/workflows/ci.yml/badge.svg)](https://github.com/rvt/openace/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-v3.7.0-green)
+![version](https://img.shields.io/badge/upcoming-v4.0.0-blue)
 
 [<img src="doc/img/Discord-Logo-Blurple.png" height="45px">](https://discord.gg/J6mXTcWndS)
 
 [📋 Changelog](./CHANGELOG.md) | [🎯 Wiki](https://gatasconspicuity.github.io/gatasDoc/) | [Testing](testing/README.md)
+
+**Upgrading to 4.0.0 requires [manual reconfiguration](doc/ini-configuration.md).** Save your current settings for reference before upgrading. Legacy JSON profiles cannot be imported.
 
 GATAS is a conspicuity device for general aviation. It transmits and receives OGN, FLARM, ADS-L, and
 FANET, and can receive additional ADS-B traffic through GATAS Connect. It forwards traffic to
@@ -172,14 +174,12 @@ compatibility or other reasons.
    mode. [https://www.freertos.org](https://www.freertos.org)
 3. LWiP Pretty cool and sometimes confusing TCP/IP protocol
    suite [https://savannah.nongnu.org/projects/lwip/](https://savannah.nongnu.org/projects/lwip/)
-4. ArduinoJSON for loading and storing
-   configuration [https://arduinojson.org](https://arduinojson.org)
-5. etlcpp pretty awesome library written by John
+4. etlcpp pretty awesome library written by John
    Wellbelove [https://www.etlcpp.com](https://www.etlcpp.com)
-6. libcrc [https://github.com/lammertb/libcrc](https://github.com/lammertb/libcrc)
-7. minmea for parsing NMEA
+5. libcrc [https://github.com/lammertb/libcrc](https://github.com/lammertb/libcrc)
+6. minmea for parsing NMEA
    sentences [https://github.com/kosma/minmea/](https://github.com/kosma/minmea/)
-8. Catch2 for unit testing [https://github.com/catchorg/Catch2](https://github.com/catchorg/Catch2)
+7. Catch2 for unit testing [https://github.com/catchorg/Catch2](https://github.com/catchorg/Catch2)
 8. Easy to use FANET implementation in
    C++ [https://github.com/rvt/FANET](https://github.com/rvt/FANET)
 

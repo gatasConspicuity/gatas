@@ -36,4 +36,4 @@ gatas_add_module(
         hardware_spi
 )
 
-target_include_directories(tranceiver PRIVATE lr2021driver/inc)
+target_include_directories(tranceiver PRIVATE lr2021driver/inc ../config)

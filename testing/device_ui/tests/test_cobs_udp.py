@@ -17,8 +17,8 @@ OBSERVATION_SECONDS = 15
 
 def test_gatas_connect_udp_cobs(api: DeviceApi, device_url: str) -> None:
     modules = api.get_section("Modules")["modules"]
-    assert isinstance(modules, str)
-    missing = {"GatasConnect", "GatasConnectUDP"} - {name.strip() for name in modules.split(",")}
+    assert isinstance(modules, list)
+    missing = {"GatasConnect", "GatasConnectUDP"} - set(modules)
     if missing:
         pytest.skip(f"UDP COBS test not performed: enable {', '.join(sorted(missing))} and restart the device")
 

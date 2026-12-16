@@ -7,6 +7,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
+LIST_FIELDS = {"modules", "defaultPorts", "capabilities"}
+RECORD_FIELDS = {"clients", "ips", "protocols"}
+
+
 def section_fields(text: str) -> dict | None:
     if not text:
         return None
@@ -21,21 +25,24 @@ def section_fields(text: str) -> dict | None:
         target = fields
         for part in parts:
             target = target.setdefault(part, {})
-        if leaf in ("clients", "ips", "protocols") and not value:
-            target[leaf] = []
-        elif leaf == "defaultPorts":
-            target[leaf] = [int(port) for port in value.split(",")] if value else []
+        if leaf in LIST_FIELDS or leaf in RECORD_FIELDS:
+            if not (value.startswith("[") and value.endswith("]")) or any(c in value[1:-1] for c in "[]"):
+                raise ValueError(f"Expected a bracketed list for {leaf}")
+            if leaf in RECORD_FIELDS and value[1:-1].strip(" \t"):
+                raise ValueError(f"Use indexed records for {leaf}")
+            items = [item.strip(" \t") for item in value[1:-1].split(",") if item.strip(" \t")]
+            target[leaf] = [int(item) for item in items] if leaf == "defaultPorts" else items
         elif len(value) >= 2 and value.startswith('"') and value.endswith('"'):
             target[leaf] = value[1:-1]
         elif leaf in ("aircraftId", "callSign", "category", "addressType", "type", "pilotname",
-                      "ssid", "password", "ip", "localName", "pinCode", "ntpServer", "modules", "mode"):
+                      "ssid", "password", "ip", "localName", "pinCode", "ntpServer", "mode"):
             target[leaf] = value
         else:
             try:
                 target[leaf] = json.loads(value)
             except ValueError:
                 target[leaf] = value
-    for name in ("clients", "ips", "protocols"):
+    for name in RECORD_FIELDS:
         records = fields.get(name)
         if isinstance(records, dict):
             fields[name] = [records[index] for index in sorted(records, key=int)]
@@ -49,12 +56,12 @@ def section_body(name: str, values: dict) -> str:
         if isinstance(value, dict):
             for field, entry in value.items():
                 append(f"{key}.{field}", entry)
-        elif isinstance(value, list) and key != "defaultPorts" and value:
+        elif isinstance(value, list) and key in RECORD_FIELDS and value:
             for index, entry in enumerate(value):
                 append(f"{key}.{index}", entry)
         else:
             if isinstance(value, list):
-                value = ",".join(map(str, value))
+                value = "[" + ",".join(map(str, value)) + "]"
             elif isinstance(value, bool):
                 value = "true" if value else "false"
             elif not isinstance(value, str):

@@ -5,6 +5,10 @@ import argparse
 from pathlib import Path
 
 
+RECORD_FIELDS = {"clients", "ips", "protocols"}
+LIST_FIELDS = {"modules", "defaultPorts", "capabilities"} | RECORD_FIELDS
+
+
 def read_ini(path):
     sections = {}
     fields = None
@@ -19,6 +23,11 @@ def read_ini(path):
                 continue
         elif fields is not None and "=" in line:
             key, value = (part.strip(" \t") for part in line.split("=", 1))
+            if key in LIST_FIELDS:
+                if not (value.startswith("[") and value.endswith("]")) or any(c in value[1:-1] for c in "[]"):
+                    raise ValueError(f"{path}:{number}: expected a bracketed list for {key}")
+                if key in RECORD_FIELDS and value[1:-1].strip(" \t"):
+                    raise ValueError(f"{path}:{number}: use indexed records for {key}")
             if key and key not in fields:
                 fields[key] = value
                 continue
@@ -35,7 +44,16 @@ def main():
     sections = read_ini(args.input)
     if args.overlay:
         for section, fields in read_ini(args.overlay).items():
-            sections.setdefault(section, {}).update(fields)
+            target = sections.setdefault(section, {})
+            for name in RECORD_FIELDS:
+                # An explicit [] clears records. Indexed entries replace the empty marker.
+                if name in fields:
+                    for key in list(target):
+                        if key.startswith(name + "."):
+                            del target[key]
+                elif any(key.startswith(name + ".") for key in fields):
+                    target.pop(name, None)
+            target.update(fields)
 
     lines = []
     for section, fields in sections.items():

@@ -1,10 +1,16 @@
 const textFields = new Set([
   "aircraftId", "callSign", "category", "addressType", "type", "pilotname",
-  "ssid", "password", "ip", "localName", "pinCode", "ntpServer", "modules", "mode", "capabilities",
+  "ssid", "password", "ip", "localName", "pinCode", "ntpServer", "mode",
 ]);
+const listFields = new Set(["modules", "capabilities", "defaultPorts"]);
 const arrayFields = new Set(["clients", "ips", "protocols"]);
 const reservedFields = new Set(["__proto__", "constructor", "prototype"]);
 const trim = value => value.replace(/^[ \t]+|[ \t]+$/g, "");
+
+function listItems(raw) {
+  if (!/^\[[^\[\]]*\]$/.test(raw)) throw new Error("Expected a bracketed INI list");
+  return raw.slice(1, -1).split(",").map(trim).filter(Boolean);
+}
 
 export function compactConfig(text) {
   return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join("\n");
@@ -98,12 +104,10 @@ export function parseConfig(text) {
     const [key, ...children] = trim(line.slice(0, equals)).split(".");
     if ([key, ...children].some(part => reservedFields.has(part))) continue;
     const raw = trim(line.slice(equals + 1));
-    if (key === "defaultPorts" && !children.length) {
-      fields[key] = raw ? raw.split(",").map(value => scalar("", trim(value))) : [];
-      continue;
-    }
-    if (arrayFields.has(key) && !children.length && raw === "") {
-      fields[key] = [];
+    if (!children.length && (listFields.has(key) || arrayFields.has(key))) {
+      const items = listItems(raw);
+      if (arrayFields.has(key) && items.length) throw new Error(`Use indexed records for ${key}`);
+      fields[key] = key === "defaultPorts" ? items.map(value => scalar("", value)) : items;
       continue;
     }
     const parts = [key, ...children];
@@ -129,10 +133,13 @@ export function encodeSection(name, fields) {
   const lines = [`[${name}]`];
 
   function write(key, value) {
-    if (Array.isArray(value) && key === "defaultPorts") {
-      lines.push(`${key}=${value.join(",")}`);
+    if (listFields.has(key)) {
+      if (!Array.isArray(value) || value.some(item => /[\[\],\r\n\x00]/.test(String(item)))) {
+        throw new Error(`Invalid INI list for ${key}`);
+      }
+      lines.push(`${key}=[${value.join(",")}]`);
     } else if (Array.isArray(value) && value.length === 0) {
-      lines.push(`${key}=`);
+      lines.push(`${key}=[]`);
     } else if (value !== null && typeof value === "object") {
       for (const [child, entry] of Object.entries(value)) {
         write(`${key}.${child}`, entry);
@@ -147,4 +154,12 @@ export function encodeSection(name, fields) {
 
   for (const [key, value] of Object.entries(fields)) write(key, value);
   return lines.join("\n") + "\n";
+}
+
+export function protocolMode(protocol, value) {
+  const mode = typeof value === "string" ? value.toUpperCase() : "OFF";
+  if (protocol === "ADSB") {
+    return mode === "RX" || mode === "RX_TX" ? "RX" : "OFF";
+  }
+  return ["RX", "TX", "RX_TX"].includes(mode) ? mode : "OFF";
 }

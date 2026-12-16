@@ -152,11 +152,27 @@ public:
     {
         cache.clear();
     }
-    bool acceptsIngress(uint32_t address, GATAS::TrafficIngress ingress) const
+
+    bool prepareIngress(uint32_t address, GATAS::TrafficIngress ingress, uint64_t usTime)
     {
         const auto entry = cache.find(address);
-        return entry == cache.end() || entry->second.positionIngress == GATAS::TrafficIngress::Unknown ||
-               entry->second.positionIngress == ingress;
+        if (entry == cache.end() || entry->second.positionIngress == GATAS::TrafficIngress::Unknown ||
+            entry->second.positionIngress == ingress)
+        {
+            return true;
+        }
+
+        // Cache cleanup only runs under pressure. A silent feed must not block the other
+        // receiver indefinitely, even when only one aircraft is tracked.
+        const auto nowSeconds = static_cast<uint32_t>(usTime / AdsbCombinedDataStatus::US_PER_SECOND);
+        if (nowSeconds - entry->second.lastSeenSeconds <= EVICT_TIME_US / AdsbCombinedDataStatus::US_PER_SECOND)
+        {
+            return false;
+        }
+
+        // Start fresh so CPR pairs, velocity and RSSI never mix across feeds.
+        entry->second = AdsbCombinedDataStatus{address, nowSeconds};
+        return true;
     }
 
     bool start(uint32_t address, uint64_t usTime)

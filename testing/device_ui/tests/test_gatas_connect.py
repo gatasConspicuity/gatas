@@ -9,9 +9,9 @@ from pages.api_client import DeviceApi
 
 def test_gatas_connect_provides_adsb_or_mlat_traffic_to_aircraft_tracker(api: DeviceApi) -> None:
     configured_modules = api.get_section("Modules")["modules"]
-    assert isinstance(configured_modules, str)
+    assert isinstance(configured_modules, list)
 
-    enabled_modules = {name.strip() for name in configured_modules.split(",")}
+    enabled_modules = set(configured_modules)
     if "GatasConnect" not in enabled_modules:
         pytest.skip("GatasConnect is not enabled on this device")
 

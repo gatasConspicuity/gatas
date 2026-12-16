@@ -129,6 +129,9 @@ void RadioTunerTx::radioTuneTask()
                     auto channelTiming = CountryRegulations::findFittingTiming(CoreUtils::timeMs32(), ds.slot->timeSlots);
                     if (channelTiming == nullptr)
                     {
+                        // An overdue event forces 1 ms polling outside its TX window.
+                        // Retry only this event in 50 ms so earlier deadlines still win.
+                        ds.atTime = CoreUtils::timeUs32() + 50'000;
                         continue;
                     }
 

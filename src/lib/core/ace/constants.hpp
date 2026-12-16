@@ -58,13 +58,14 @@ namespace GATAS
     // One LR2021 FIFO snapshot holds nine complete 28-byte ADS-B captures.
     constexpr size_t RX_FRAME_QUEUE_SIZE = 9;
 
-    // Allow one extra 32-byte block for Manchester errors while decoding a full queue.
-    // 64 is an manchester frame
-    // 216 byte are LORA ADSL-H Frames
-    // Maximum size should be 0xC8 (200 bytes) which is ADSL TrafficUplink + 4 byte because we shift a byte
-    // 607 for GatasCOnnect
-    using GlobalPoolConfiguration = MultiPoolAllocator<PoolSpec<32, RX_FRAME_QUEUE_SIZE + 1>, PoolSpec<64, 4>, PoolSpec<0xD0 + 4, 4>, PoolSpec<648, 2>>;
+    // Desktop aircraft records have wider pointers than the firmware records.
+    constexpr size_t LARGE_POOL_BLOCK_SIZE = sizeof(void *) == 4 ? 864 : 1040;
 
+    using GlobalPoolConfiguration = MultiPoolAllocator<
+        PoolSpec<32, RX_FRAME_QUEUE_SIZE + 1>, // Extra block for Manchester errors
+        PoolSpec<64, 4>,                      // Manchester frames
+        PoolSpec<0xD0 + 4, 4>,                // ADS-L frames
+        PoolSpec<LARGE_POOL_BLOCK_SIZE, 2>>;  // GatasConnect and tracker batches
 
     constexpr etl::format_spec ICAO_HEX_FORMAT = etl::format_spec{}.hex().width(6).upper_case(true);
     constexpr etl::format_spec RESET_FORMAT = etl::format_spec{};

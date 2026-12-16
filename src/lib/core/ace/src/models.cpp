@@ -110,6 +110,7 @@ namespace GATAS
 
     constexpr Mapping<ProtocolMode::enum_type, const char *> ProtocolModeMapping[] =
         {
+            {ProtocolMode::OFF, "OFF"},
             {ProtocolMode::TX, "TX"},
             {ProtocolMode::RX, "RX"},
             {ProtocolMode::RX_TX, "RX_TX"}
@@ -117,7 +118,7 @@ namespace GATAS
 
     ProtocolMode stringToProtocolMode(const char *str)
     {
-        return stringToEnum(ProtocolModeMapping, str, ProtocolMode::RX_TX);
+        return stringToEnum(ProtocolModeMapping, str, ProtocolMode::OFF);
     }
 
     CoreUtils::distanceRelNorthRelEastInt AircraftPositionInfo::relativeFromOwn(float ownshipLat, float ownshipLon) const

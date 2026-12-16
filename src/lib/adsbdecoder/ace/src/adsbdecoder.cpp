@@ -308,7 +308,7 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
             return;
         }
 
-        if (!adsbDataCollector.acceptsIngress(mm.aa, msg.ingress))
+        if (!adsbDataCollector.prepareIngress(mm.aa, msg.ingress, usTime))
         {
             return;
         }

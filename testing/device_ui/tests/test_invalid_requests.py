@@ -18,4 +18,3 @@ def test_invalid_ini_returns_400_without_mutation(api: DeviceApi) -> None:
 
     assert error.value.status == 400
     assert api.get("/api/Config.ini") == before
-

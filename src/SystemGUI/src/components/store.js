@@ -142,7 +142,7 @@ export class GaTasStore {
 
   async getModuleData(moduleName) {
     if (moduleName === "modules") {
-      return (await this.getSection("Modules")).modules ?? "";
+      return (await this.getSection("Modules")).modules ?? [];
     }
     return this.getSection(moduleName);
   }

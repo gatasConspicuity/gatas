@@ -142,8 +142,6 @@ static_assert(std::adjacent_find(moduleTable.begin(), moduleTable.end(),
                                  [](const auto &a, const auto &b) { return a.name == b.name; }) == moduleTable.end(),
               "Duplicate module name");
 
-GATAS::GlobalPoolConfiguration pool;
-
 namespace
 {
     GATAS::OwnshipState ownshipState;

@@ -98,7 +98,7 @@ TEST_CASE("AircraftTracker diagnostics contain one comma-separated row per aircr
     ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
                                          {1013.25f, GATAS::PressureSource::PressureSensor});
     const auto withPressure = diagnostics();
-    REQUIRE(withPressure.find("\"ownshipPressureSource\":\"BMP280\"") != etl::string<4096>::npos);
+    REQUIRE(withPressure.find("\"ownshipPressureSource\":\"Sensor\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"000012,Flarm,1500,100\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"123ABC,ADSB,42,-100\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"ABC123,OGN,0,0\"") != etl::string<4096>::npos);
@@ -117,7 +117,7 @@ TEST_CASE("AircraftTracker diagnostics contain one comma-separated row per aircr
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Mobile\"") != etl::string<4096>::npos);
     ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
                                          {1013.25f, GATAS::PressureSource::PressureSensor});
-    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"BMP280\"") != etl::string<4096>::npos);
+    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Sensor\"") != etl::string<4096>::npos);
     ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
                                          {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::PressureSensor});
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Mobile\"") != etl::string<4096>::npos);
@@ -162,7 +162,8 @@ TEST_CASE("TrackerData filters expired output before maintenance including clock
     PositionCollector collector;
     auto callback = etl::delegate<void(const GATAS::AircraftPositionInfo &)>::create<PositionCollector, &PositionCollector::onNext>(collector);
     tracker.sendScheduled(callback, ownship);
-    auto uplink = tracker.adslUplinkTrigger(ownship);
+    GATAS::AdslObandUplinkAircraft uplink;
+    tracker.adslUplinkTrigger(ownship, uplink);
     REQUIRE(collector.positions.size() == expectedCount);
     REQUIRE(uplink.size() == expectedCount);
     if (expectedCount != 0)
@@ -200,7 +201,8 @@ TEST_CASE("Predicted output expires by measurement age and resumes after a fresh
     REQUIRE(collector.positions.size() == 1);
     REQUIRE(collector.positions[0].timestamp == 9'000'000);
     REQUIRE(static_cast<float>(collector.positions[0].distanceFromOwn) == Catch::Approx(450.0f).margin(2.0f));
-    auto uplink = tracker.adslUplinkTrigger(ownship);
+    GATAS::AdslObandUplinkAircraft uplink;
+    tracker.adslUplinkTrigger(ownship, uplink);
     REQUIRE(uplink.size() == 1);
     REQUIRE(uplink[0].timestamp == 9'000'000);
 
@@ -208,7 +210,8 @@ TEST_CASE("Predicted output expires by measurement age and resumes after a fresh
     collector.positions.clear();
     tracker.sendScheduled(callback, ownship);
     REQUIRE(collector.positions.empty());
-    REQUIRE(tracker.adslUplinkTrigger(ownship).empty());
+    tracker.adslUplinkTrigger(ownship, uplink);
+    REQUIRE(uplink.empty());
     REQUIRE(tracker.size() == 1);
 
     time_us_Value = 11'000'000;
@@ -220,7 +223,7 @@ TEST_CASE("Predicted output expires by measurement age and resumes after a fresh
     REQUIRE(collector.positions.size() == 1);
     REQUIRE(collector.positions[0].timestamp == position.timestamp);
     REQUIRE(collector.positions[0].lon == position.lon);
-    uplink = tracker.adslUplinkTrigger(ownship);
+    tracker.adslUplinkTrigger(ownship, uplink);
     REQUIRE(uplink.size() == 1);
     REQUIRE(uplink[0].timestamp == position.timestamp);
 }
@@ -288,7 +291,8 @@ TEST_CASE("ADS-L nearest selection skips expired tracks when more than ten are s
     }
 
     time_us_Value = 10'000'000;
-    auto uplink = tracker.adslUplinkTrigger(makeOwnship());
+    GATAS::AdslObandUplinkAircraft uplink;
+    tracker.adslUplinkTrigger(makeOwnship(), uplink);
     const uint32_t expectedCount = liveCount < 10 ? liveCount : 10;
     REQUIRE(uplink.size() == expectedCount);
     // Verify every expected address, independent of heap output order.
@@ -305,6 +309,73 @@ TEST_CASE("ADS-L nearest selection skips expired tracks when more than ten are s
         REQUIRE(occurrences == 1);
     }
     REQUIRE(tracker.size() == 12 + liveCount);
+}
+
+TEST_CASE("ADS-L borrows one pool block during dispatch and recovers after exhaustion", "[uplink]")
+{
+    struct Receiver : etl::message_router<Receiver, GATAS::EgressAircraftPositionsMsg>
+    {
+        size_t calls = 0;
+        size_t count = 0;
+
+        void on_receive(const GATAS::EgressAircraftPositionsMsg &msg)
+        {
+            ++calls;
+            REQUIRE(BaseModule::getGlobalPool().owns_pool<3>(msg.positions.data()));
+            REQUIRE(msg.radioNo == 1);
+            REQUIRE(msg.radioParameters.id == 7);
+            REQUIRE(msg.positions.size() == count);
+            for (const auto &position : msg.positions)
+            {
+                REQUIRE(position.distanceFromOwn <= 10);
+            }
+        }
+
+        void on_receive_unknown(const etl::imessage &) {}
+    } receiver;
+
+    CoreUtils::init();
+    GATAS::ThreadSafeBus<8> bus;
+    bus.subscribe(receiver);
+    MockConfig config{bus};
+    GATAS::OwnshipState state;
+    state.init(CoreUtils::sharedSpinLock());
+    state.location.store(makeOwnship());
+    AircraftTracker tracker{bus, config, state};
+    tracker.trackedAircraft.pathPrediction(false);
+    time_us_Value = 0;
+    auto &pool = BaseModule::getGlobalPool();
+    auto request = [&]()
+    {
+        GATAS::RadioParameters parameters;
+        parameters.id = 7;
+        REQUIRE(tracker.tXqueue.push(AircraftTracker::Tx_Struct{parameters, 1}));
+        tracker.closest10();
+        REQUIRE(tracker.tXqueue.empty());
+    };
+
+    request();
+    REQUIRE(receiver.calls == 1);
+    REQUIRE(pool.blocksUsed<3>() == 0);
+    for (uint32_t address = 1; address <= 32; ++address)
+    {
+        GATAS::AircraftPositionInfo position(address);
+        position.distanceFromOwn = 33 - address;
+        REQUIRE(tracker.trackedAircraft.insert(position));
+    }
+
+    receiver.count = 10;
+    PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> first(pool, static_cast<uint8_t *>(pool.alloc(607)));
+    PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> second(pool, static_cast<uint8_t *>(pool.alloc(607)));
+    REQUIRE(pool.blocksUsed<3>() == 2);
+    request();
+    REQUIRE(receiver.calls == 1);
+    REQUIRE(pool.blocksUsed<3>() == 2);
+
+    second.reset();
+    request();
+    REQUIRE(receiver.calls == 2);
+    REQUIRE(pool.blocksUsed<3>() == 1);
 }
 
 TEST_CASE("Full storage still reclaims expired tracks on insertion", "[expiry]")
@@ -328,7 +399,8 @@ TEST_CASE("Full storage still reclaims expired tracks on insertion", "[expiry]")
     REQUIRE(tracker.insert(position));
     REQUIRE(tracker.size() == 1);
     REQUIRE(tracker.radius() == 75000);
-    auto uplink = tracker.adslUplinkTrigger(makeOwnship());
+    GATAS::AdslObandUplinkAircraft uplink;
+    tracker.adslUplinkTrigger(makeOwnship(), uplink);
     REQUIRE(uplink.size() == 1);
     REQUIRE(uplink[0].address == 100);
 }
@@ -951,7 +1023,8 @@ TEST_CASE("adslUplinkTrigger returns predicted output positions when path predic
     REQUIRE(trackedAircraft.insert(aircraftPosition) == true);
 
     time_us_Value = 2'000'000;
-    auto closest = trackedAircraft.adslUplinkTrigger(ownship);
+    GATAS::AdslObandUplinkAircraft closest;
+    trackedAircraft.adslUplinkTrigger(ownship, closest);
     REQUIRE(closest.size() == 1);
     REQUIRE(closest[0].timestamp == 2'000'000);
     REQUIRE(static_cast<float>(closest[0].distanceFromOwn) == Catch::Approx(100.0f).margin(2.0f));
@@ -978,12 +1051,13 @@ TEST_CASE("Path predictor keeps history while prediction output is disabled", "[
     REQUIRE(trackedAircraft.pathPredictor.contains(aircraftPosition.address));
 
     time_us_Value = 2'000'000;
-    auto closest = trackedAircraft.adslUplinkTrigger(ownship);
+    GATAS::AdslObandUplinkAircraft closest;
+    trackedAircraft.adslUplinkTrigger(ownship, closest);
     REQUIRE(closest.size() == 1);
     REQUIRE(closest[0].timestamp == 0);
 
     trackedAircraft.pathPrediction(true);
-    closest = trackedAircraft.adslUplinkTrigger(ownship);
+    trackedAircraft.adslUplinkTrigger(ownship, closest);
     REQUIRE(closest.size() == 1);
     REQUIRE(closest[0].timestamp == 2'000'000);
     REQUIRE(static_cast<float>(closest[0].distanceFromOwn) == Catch::Approx(100.0f).margin(2.0f));
@@ -1007,7 +1081,8 @@ TEST_CASE("Predicted output does not mutate stored original distance", "[single-
     REQUIRE(trackedAircraft.insert(aircraftPosition) == true);
 
     time_us_Value = 2'000'000;
-    auto closest = trackedAircraft.adslUplinkTrigger(ownship);
+    GATAS::AdslObandUplinkAircraft closest;
+    trackedAircraft.adslUplinkTrigger(ownship, closest);
     REQUIRE(closest.size() == 1);
     REQUIRE(static_cast<float>(closest[0].distanceFromOwn) == Catch::Approx(100.0f).margin(2.0f));
 

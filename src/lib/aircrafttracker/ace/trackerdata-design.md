@@ -289,10 +289,16 @@ not establish accuracy across all real flight maneuvers.
 
 ## 8. ADS-L nearest-ten output
 
-`adslUplinkTrigger(ownship)` returns a fixed-capacity list of up to ten unexpired
-output copies. For at most ten stored entries, filter and append directly. For
-larger stored sets, collect up to ten live candidates, build a max-heap with the
-farthest at its root, and replace that root whenever a closer candidate appears.
+`AircraftTracker::closest10()` borrows one large block from the global pool.
+If both blocks are busy, it skips this request and tries again on the next one.
+`adslUplinkTrigger(ownship, result)` clears and fills the caller's ten-slot
+vector in that block. For at most ten stored entries, filter and append directly.
+For larger sets, build a max-heap in the same vector once it fills. Replace the
+farthest entry at the root whenever a closer candidate appears.
+
+`EgressAircraftPositionsMsg` borrows a read-only span of the result. ADSLAce
+consumes it synchronously. The tracker destroys the entries and returns the
+block after dispatch.
 
 Filter before prediction and before occupying a heap slot. Fewer than ten live
 tracks must produce a correspondingly smaller result, including an empty result

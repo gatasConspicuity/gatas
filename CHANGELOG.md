@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Hardware configuration uses `spiDevice`, `spiNum`, GPS `pps`, and status LED `ledPin` for clearer wiring settings. Update saved profiles to use these names before upgrading.
+- **Breaking change in 4.0.0** — Devices upgrading from JSON firmware require [manual reconfiguration in INI](doc/ini-configuration.md). Firmware 4.0.0 cannot import saved JSON profiles. Record your settings before upgrading.
+- INI lists require square brackets, including single items and empty lists. Update development profiles and build overlays to the [new list format](doc/ini-configuration.md#lists).
+- Hardware configuration uses `spiDevice`, `spiNum`, GPS `pps`, and status LED `ledPin` for clearer wiring settings.
 
 ### Fixed
 

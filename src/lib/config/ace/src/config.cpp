@@ -4,8 +4,6 @@
 #include <cmath>
 #include <cstring>
 
-#include "etl/string_utilities.h"
-
 /* GATAS. */
 #include "ace/coreutils.hpp"
 #include "ace/binarymessages.hpp"
@@ -419,9 +417,10 @@ const GATAS::Config::GaTasConfiguration Config::gaTasConfig() const
                 }
                 const GATAS::ConfigString protocolName(key->substr(prefix.size(), key->size() - prefix.size() - 5));
                 const auto protocol = GATAS::stringToConspicuityProtocol(protocolName.c_str());
-                const GATAS::ConfigString modeName(aircraft.get(*key).value().value_or("RT"));
+                const GATAS::ConfigString modeName(aircraft.get(*key).value().value_or(""));
                 auto mode = GATAS::stringToProtocolMode(modeName.c_str());
-                if (GATAS::radioProtocolIndex(protocol) < GATAS::RADIO_PROTOCOLS.size() &&
+                if (mode != GATAS::ProtocolMode::OFF &&
+                    GATAS::radioProtocolIndex(protocol) < GATAS::RADIO_PROTOCOLS.size() &&
                     (protocol != GATAS::ConspicuityProtocol::ADSB || mode != GATAS::ProtocolMode::TX))
                 {
                     if (protocol == GATAS::ConspicuityProtocol::ADSB)
@@ -443,9 +442,9 @@ const GATAS::Config::GaTasConfiguration Config::gaTasConfig() const
 
 bool Config::isModuleEnabled(const etl::string_view moduleName) const
 {
-    etl::optional<etl::string_view> token;
-    const auto modules = document().section("Modules").get("modules").value().value_or("");
-    while ((token = etl::get_token(modules, ",", token, true)))
+    const auto valueText = document().section("Modules").get("modules").value().value_or("");
+    auto modules = GATAS::IniDocument::listBody(valueText).value_or("");
+    while (const auto token = GATAS::IniDocument::nextListItem(modules))
     {
         if (*token == moduleName)
         {
@@ -475,11 +474,12 @@ int Config::valueByPath(int defaultValue, const etl::string_view path, const etl
         const auto index = etl::to_arithmetic<size_t>(indexText);
         if (index)
         {
-            const auto ports = document().section("GDLoverUDP").get("defaultPorts").value().value_or("");
-            etl::optional<etl::string_view> port;
-            for (size_t i = 0; (port = etl::get_token(ports, ",", port, true)); ++i)
+            const auto valueText = document().section("GDLoverUDP").get("defaultPorts").value().value_or("");
+            auto ports = GATAS::IniDocument::listBody(valueText).value_or("");
+            size_t i = 0;
+            while (const auto port = GATAS::IniDocument::nextListItem(ports))
             {
-                if (i == index.value())
+                if (i++ == index.value())
                 {
                     const auto value = etl::to_arithmetic<int>(*port);
                     return value ? value.value() : defaultValue;

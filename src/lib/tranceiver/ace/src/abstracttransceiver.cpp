@@ -1,4 +1,5 @@
 #include "../abstracttransceiver.hpp"
+#include "ace/inidocument.hpp"
 #include "ace/manchester.hpp"
 #include "ace/measure.hpp"
 #include "pico/binary_info.h"
@@ -174,7 +175,22 @@ void AbstractTransceiver::radioTask(void *arg)
     bool recoveryPending = false;
     bool rxPacketPending = false;
     uint32_t pendingAck = 0;
-    uint32_t txStartedAtMs = 0;
+    uint32_t txLastMs = 0;
+    uint32_t txRemainingMs = 0;
+
+    // Keep PPS alignment. A backward correction rebases the sample without
+    // expiring the watchdog or restoring time already spent waiting for TX_DONE.
+    const auto remainingTxMs = [&]()
+    {
+        const uint32_t now = CoreUtils::timeMs32();
+        const int32_t delta = static_cast<int32_t>(now - txLastMs);
+        txLastMs = now;
+        if (delta > 0)
+        {
+            txRemainingMs -= etl::min(txRemainingMs, static_cast<uint32_t>(delta));
+        }
+        return txRemainingMs;
+    };
 
     // All helpers below run with the SPI lock held.
     const auto serviceIrq = [&]()
@@ -311,8 +327,8 @@ void AbstractTransceiver::radioTask(void *arg)
         TickType_t waitTicks = recoveryPending ? recoveryRetryTicks : portMAX_DELAY;
         if (operation == Operation::TX && !recoveryPending)
         {
-            const uint32_t elapsed = CoreUtils::timeMs32() - txStartedAtMs;
-            waitTicks = elapsed >= txDeadlineMs ? 0 : etl::max<TickType_t>(1, pdMS_TO_TICKS(txDeadlineMs - elapsed));
+            const uint32_t remaining = remainingTxMs();
+            waitTicks = remaining == 0 ? 0 : etl::max<TickType_t>(1, pdMS_TO_TICKS(remaining));
         }
         uint32_t notifyValue = 0;
         xTaskNotifyWait(pdFALSE, ULONG_MAX, &notifyValue, waitTicks);
@@ -341,8 +357,7 @@ void AbstractTransceiver::radioTask(void *arg)
                 continue;
             }
 
-            const bool txExpired = operation == Operation::TX &&
-                                   CoreUtils::timeMs32() - txStartedAtMs >= txDeadlineMs;
+            const bool txExpired = operation == Operation::TX && remainingTxMs() == 0;
             if ((notifyValue & TaskState::DIO1_EVENT) || txExpired || stoppingRx ||
                 pendingAck != 0 || rxPacketPending)
             {
@@ -374,6 +389,8 @@ void AbstractTransceiver::radioTask(void *arg)
                 continue;
             }
 
+            // GPS and TX permission are checked at enqueue. The three-entry queue may
+            // drain after fix loss, TX disable or a slot change, including after recovery.
             if (TxPacket txPacket; txQueue.pop(txPacket))
             {
                 statistics.txConfigureStarted += 1;
@@ -387,7 +404,8 @@ void AbstractTransceiver::radioTask(void *arg)
                 const auto status = sendQueuedPacket(txPacket);
                 statistics.txSendPacketCompleted += 1;
                 operation = status == RadioStatus::OK ? Operation::TX : Operation::IDLE;
-                txStartedAtMs = CoreUtils::timeMs32();
+                txLastMs = CoreUtils::timeMs32();
+                txRemainingMs = txDeadlineMs;
                 if (status != RadioStatus::OK || hasHalError())
                 {
                     recover();
@@ -446,17 +464,12 @@ uint8_t AbstractTransceiver::readCapabilities(const Configuration &config, etl::
     {
         return missingDefault;
     }
-    etl::string_view remaining(configured.data(), configured.size());
+    auto remaining = GATAS::IniDocument::listBody({configured.data(), configured.size()}).value_or("");
     uint8_t mask = 0;
-    while (!remaining.empty())
+    while (const auto value = GATAS::IniDocument::nextListItem(remaining))
     {
-        const auto separator = remaining.find(',');
-        const auto field = remaining.substr(0, separator);
-        const auto start = field.find_first_not_of(" \t");
-        const auto end = field.find_last_not_of(" \t");
-        const auto value = start == etl::string_view::npos ? etl::string_view{} : field.substr(start, end - start + 1);
         const auto *entry = etl::find_if(std::begin(capabilities), std::end(capabilities),
-                                        [value](const auto &item) { return item.name == value; });
+                                        [&value](const auto &item) { return item.name == *value; });
         if (configured.is_truncated() || entry == std::end(capabilities) ||
             (supported & static_cast<uint8_t>(entry->type)) == 0)
         {
@@ -465,11 +478,6 @@ uint8_t AbstractTransceiver::readCapabilities(const Configuration &config, etl::
             return 0;
         }
         mask |= static_cast<uint8_t>(entry->type);
-        if (separator == etl::string_view::npos)
-        {
-            break;
-        }
-        remaining.remove_prefix(separator + 1);
     }
     return mask;
 }
@@ -493,9 +501,9 @@ void AbstractTransceiver::on_receive(const GATAS::GpsStatsMsg &msg)
 
 void AbstractTransceiver::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
-    if (msg.moduleName == moduleName)
+    if (msg.appliesTo(moduleName))
     {
-        txEnabled = msg.config.valueByPath(txEnabled, moduleName, "txEnabled");
+        txEnabled = msg.config.valueByPath(true, moduleName, "txEnabled");
         offsetHz = msg.config.valueByPath(0, moduleName, "offset");
     }
     groundStation = msg.config.gaTasConfig().conspicuity.groundStation;

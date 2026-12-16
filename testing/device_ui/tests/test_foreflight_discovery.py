@@ -40,8 +40,8 @@ def test_foreflight_advertisement_starts_gdl90_udp_stream(
     device_url: str,
 ) -> None:
     configured_modules = api.get_section("Modules")["modules"]
-    assert isinstance(configured_modules, str)
-    enabled_modules = {name.strip() for name in configured_modules.split(",")}
+    assert isinstance(configured_modules, list)
+    enabled_modules = set(configured_modules)
     required_modules = {"GDLoverUDP", "Gdl90Service"}
     if not required_modules.issubset(enabled_modules):
         pytest.skip(f"device must enable {', '.join(sorted(required_modules))}")

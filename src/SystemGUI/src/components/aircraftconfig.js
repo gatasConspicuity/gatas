@@ -1,3 +1,4 @@
+import { protocolMode } from "./configini.mjs";
 import { El } from "@frameable/el";
 import store from "./store";
 import JustValidate from "just-validate";
@@ -70,7 +71,7 @@ class AircraftConfig extends El {
         },
         {
           rule: "customRegexp",
-          value: /^[a-zA-Z0-9\-]*$/,
+          value: /^[0-9A-Fa-f]{6}$/,
         },
         {
           rule: "minLength",
@@ -156,21 +157,13 @@ class AircraftConfig extends El {
     }
 
     for (const protocol of protocols) {
-      if (typeof protocol === "string") {
-        normalized[protocol] = protocol === "ADSB" ? "RX" : "RX_TX";
-        continue;
-      }
-
       if (protocol && typeof protocol === "object") {
         for (const [protocolName, protocolConfig] of Object.entries(protocol)) {
           if (!this.protocolTypes.includes(protocolName)) {
             continue;
           }
 
-          const mode = protocolConfig?.mode ?? "RX_TX";
-          normalized[protocolName] = protocolName === "ADSB"
-            ? (mode === "TX" || mode === "OFF" ? "OFF" : "RX")
-            : (this.protocolModes.some((item) => item.value === mode) ? mode : "RX_TX");
+          normalized[protocolName] = protocolMode(protocolName, protocolConfig?.mode);
         }
       }
     }

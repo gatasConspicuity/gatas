@@ -126,19 +126,13 @@ void RadioTunerRx::radioTuneTask(void *arg)
             //            GATAS_INFO("Radio %d cycleMs: %ld, ppsMS: %d  current entry: %u, start: %d, end: %d, ds: %s\n", ref.radioNo, cycleMs,  CoreUtils::msInSecond(), foundIdx, ref.protocolTimings[foundIdx].start, ref.protocolTimings[foundIdx].end, (ref.protocolTimings[foundIdx].protocolTimeConfig != nullptr) ? GATAS::toString(ref.protocolTimings[foundIdx].protocolTimeConfig->radioConfig.protocol()) : "NOOP");
             const auto &entry = ref.protocolTimings[foundIdx];
 
-            // Only reconfigure radio if protocol changed
-            if (foundIdx != ref.currentProtocolIdx)
+            if (ref.selectSlot(foundIdx))
             {
-                ref.currentProtocolIdx = foundIdx;
-                if (entry.protocolTimeConfig != nullptr)
-                {
-                    // GATAS_TUNE_LOG("Radio %d switching to DS %s on channel %d", ref.radioNo, GATAS::toString(entry.protocolTimeConfig->radioConfig.protocol()), static_cast<uint8_t>(entry.channel));
-                    auto frequency = CountryRegulations::getFrequency(entry.protocolTimeConfig->rfConfig, entry.channel);
-                    radioTunerRx->getBus().receive(GATAS::RadioControlMsg{
-                        GATAS::RadioParameters(&entry.protocolTimeConfig->radioConfig, &entry.protocolTimeConfig->rfConfig, frequency, 0),
-                        ref.radioNo});
-                    ref.statistics.taskActivity += 1;
-                }
+                auto frequency = CountryRegulations::getFrequency(entry.protocolTimeConfig->rfConfig, entry.channel);
+                radioTunerRx->getBus().receive(GATAS::RadioControlMsg{
+                    GATAS::RadioParameters(&entry.protocolTimeConfig->radioConfig, &entry.protocolTimeConfig->rfConfig, frequency, 0),
+                    ref.radioNo});
+                ref.statistics.taskActivity += 1;
             }
 
             // Time until this radio hits its next timing boundary.

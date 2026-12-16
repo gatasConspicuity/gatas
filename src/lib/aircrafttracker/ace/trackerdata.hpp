@@ -382,84 +382,41 @@ public:
         increaseAdaptiveRadius();
     }
 
-    /**
-     * Return up to the 10 closest unexpired tracked aircraft.
-     *
-     * When at most 10 aircraft are currently tracked, all of them are
-     * returned immediately after filtering expired measurements. Otherwise,
-     * the algorithm builds a fixed-size heap of up to 10 unexpired candidate
-     * aircraft. The heap root is the farthest aircraft in the
-     * current candidate set. Each additional aircraft only replaces that root
-     * if it is closer, which leaves up to 10 closest unexpired aircraft in the heap at the
-     * end of the scan. The return order is not significant.
-     *
-     * @return A list containing up to the 10 nearest unexpired tracked aircraft.
-     */
-    GATAS::AdslObandUplinkAircraft adslUplinkTrigger(const GATAS::OwnshipPositionInfo &ownship) const
+    // The output doubles as a max-heap once there are more tracks than slots.
+    // The farthest selected aircraft is at the root. Output order is unspecified.
+    void adslUplinkTrigger(const GATAS::OwnshipPositionInfo &ownship, etl::ivector<GATAS::AircraftPositionInfo> &result) const
     {
         GATAS_MEASURE("adslUplinkTrigger", 1200);
-        GATAS::AdslObandUplinkAircraft result;
-        uint32_t currentTime = CoreUtils::timeUs32();
-
-        if (trackedAircraft.size() <= result.max_size())
+        result.clear();
+        if (result.max_size() == 0)
         {
-            for (const auto &pair : trackedAircraft)
-            {
-                if (isExpired(pair.second.position, currentTime))
-                {
-                    continue;
-                }
-                GATAS::AircraftPositionInfo position = pair.second.position;
-                predictPosition(position, currentTime, ownship);
-                result.push_back(position);
-            }
-            return result;
+            return;
         }
 
-        // Currently cannot be changed to a other > 10 due to ADS-L uplink Limitation
-        // A bit of a hack for now
-        etl::array<GATAS::AircraftPositionInfo, 10> closest = {};
-        size_t count = 0;
-        auto it = trackedAircraft.begin();
-        for (; it != trackedAircraft.end() && count < closest.size(); ++it)
+        const auto currentTime = CoreUtils::timeUs32();
+        for (const auto &pair : trackedAircraft)
         {
-            if (isExpired(it->second.position, currentTime))
+            if (isExpired(pair.second.position, currentTime))
             {
                 continue;
             }
-            closest[count] = it->second.position;
-            predictPosition(closest[count], currentTime, ownship);
-            count += 1;
-        }
 
-        if (count == 0)
-        {
-            return result;
-        }
-
-        etl::make_heap(closest.begin(), closest.begin() + count, ByDistance());
-
-        for (; it != trackedAircraft.end(); ++it)
-        {
-            if (isExpired(it->second.position, currentTime))
-            {
-                continue;
-            }
-            GATAS::AircraftPositionInfo candidate = it->second.position;
+            auto candidate = pair.second.position;
             predictPosition(candidate, currentTime, ownship);
-            if (ByDistance()(candidate, closest.front()))
+            if (!result.full())
             {
-                etl::pop_heap(closest.begin(), closest.begin() + count, ByDistance());
-                closest[count - 1] = candidate;
-                etl::push_heap(closest.begin(), closest.begin() + count, ByDistance());
+                result.push_back(candidate);
+                if (result.full() && trackedAircraft.size() > result.size())
+                {
+                    etl::make_heap(result.begin(), result.end(), ByDistance());
+                }
+            }
+            else if (ByDistance()(candidate, result.front()))
+            {
+                etl::pop_heap(result.begin(), result.end(), ByDistance());
+                result.back() = candidate;
+                etl::push_heap(result.begin(), result.end(), ByDistance());
             }
         }
-
-        for (size_t i = 0; i < count; ++i)
-        {
-            result.push_back(closest[i]);
-        }
-
-        return result;
     }
 };

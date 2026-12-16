@@ -199,11 +199,11 @@ namespace GATAS
     };
 
     inline constexpr etl::array RADIO_PROTOCOLS{
-        ConspicuityProtocol::FLARM, 
-        ConspicuityProtocol::ADSL_M_BAND, 
+        ConspicuityProtocol::FLARM,
+        ConspicuityProtocol::ADSL_M_BAND,
         ConspicuityProtocol::ADSL_O_BAND_HDR,
-        ConspicuityProtocol::FANET, 
-        ConspicuityProtocol::OGN, 
+        ConspicuityProtocol::FANET,
+        ConspicuityProtocol::OGN,
         ConspicuityProtocol::ADSB};
 
     // The array size is the invalid index for non-radio protocols.
@@ -235,12 +235,14 @@ namespace GATAS
     {
         enum enum_type : uint8_t
         {
+            OFF = 0,
             RX = 1,
             TX = 2,
             RX_TX = 3
         };
 
         ETL_DECLARE_ENUM_TYPE(ProtocolMode, uint8_t)
+        ETL_ENUM_TYPE(OFF, "OFF")
         ETL_ENUM_TYPE(RX, "RX")
         ETL_ENUM_TYPE(TX, "TX")
         ETL_ENUM_TYPE(RX_TX, "RX_TX")

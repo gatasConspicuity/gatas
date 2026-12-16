@@ -118,6 +118,11 @@ struct PoolWrapper
 
     void *allocate()
     {
+        // ETL can assert on exhaustion. The caller handles a missing block.
+        if (pool.full())
+        {
+            return nullptr;
+        }
         block_t *b = pool.allocate();
         return b ? static_cast<void *>(b->data) : nullptr;
     }

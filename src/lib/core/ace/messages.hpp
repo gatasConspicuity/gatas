@@ -13,6 +13,7 @@
 #include "etl/message_bus.h"
 #include "etl/string.h"
 #include "etl/set.h"
+#include "etl/span.h"
 #include "etl/vector.h"
 #include "etl/algorithm.h"
 
@@ -77,14 +78,15 @@ namespace GATAS
     };
 
     /**
-     * Aircraft Position of other aircraft from the tracker
+     * The tracker owns the batch until synchronous bus dispatch returns.
+     * Subscribers must consume the positions during on_receive.
      */
     struct EgressAircraftPositionsMsg : public etl::message<35>
     {
-        const AdslObandUplinkAircraft positions;
+        const etl::span<const AircraftPositionInfo> positions;
         const GATAS::RadioParameters radioParameters;
         uint8_t radioNo;
-        EgressAircraftPositionsMsg(const AdslObandUplinkAircraft &positions_, const GATAS::RadioParameters &radioParameters_, uint8_t radioNo_)
+        EgressAircraftPositionsMsg(etl::span<const AircraftPositionInfo> positions_, const GATAS::RadioParameters &radioParameters_, uint8_t radioNo_)
             : positions(positions_), radioParameters(radioParameters_), radioNo(radioNo_) {}
     };
 
@@ -236,6 +238,12 @@ namespace GATAS
     {
         const Configuration &config;
         const GATAS::Modulename moduleName;
+
+        bool appliesTo(etl::string_view name) const
+        {
+            return moduleName == Configuration::NAME || moduleName == name;
+        }
+
         ConfigUpdatedMsg(const Configuration &config_, const GATAS::Modulename &moduleName_) : config(config_), moduleName(moduleName_) {};
         ConfigUpdatedMsg(const Configuration &config_, const etl::string_view &moduleName_) : config(config_), moduleName(moduleName_) {};
     };

@@ -132,10 +132,17 @@ uint8_t Lr2021::readOokGain(const Configuration &config, etl::string_view name)
 
 void Lr2021::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
+    const auto previousOffset = offsetHz;
+    const auto previousGain = ookGain;
     AbstractTransceiver::on_receive(msg);
-    if (msg.moduleName == moduleName)
+    if (msg.appliesTo(moduleName))
     {
         ookGain = readOokGain(msg.config, moduleName);
+        // Continuous ADS-B RX may have no further slot changes.
+        if (taskHandle && !schedulerOnly && (previousGain != ookGain || previousOffset != offsetHz))
+        {
+            xTaskNotify(taskHandle, TaskState::RX_CONFIG_PENDING, eSetBits);
+        }
     }
 }
 

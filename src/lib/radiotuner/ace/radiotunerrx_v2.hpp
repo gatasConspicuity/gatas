@@ -86,6 +86,23 @@ private:
         RadioProtocolCtx(const RadioProtocolCtx &) = delete;
         RadioProtocolCtx &operator=(RadioProtocolCtx const &) = delete;
 
+        // Advance the schedule even when the receiver can stay on the same slot.
+        bool selectSlot(size_t index)
+        {
+            const auto previous = currentProtocolIdx;
+            currentProtocolIdx = index;
+            const auto &next = protocolTimings[index];
+            if (previous == index || !next.protocolTimeConfig)
+            {
+                return false;
+            }
+            // Other protocols can hop frequency even with the same channel selector.
+            return previous >= protocolTimings.size() ||
+                   next.protocolTimeConfig->radioConfig.protocol() != GATAS::ConspicuityProtocol::ADSB ||
+                   protocolTimings[previous].protocolTimeConfig != next.protocolTimeConfig ||
+                   protocolTimings[previous].channel != next.channel;
+        }
+
         void clear()
         {
             protocolTimings.clear();

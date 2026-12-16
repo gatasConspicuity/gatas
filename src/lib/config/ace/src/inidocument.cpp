@@ -10,6 +10,16 @@ using etl::string_view;
 
 constexpr char horizontalSpace[] = " \t";
 
+// These keys contain bracketed lists. The first three also allow an empty list
+// to clear configured entries.
+constexpr string_view LIST_KEYS[] = {"modules", "defaultPorts", "capabilities", "clients", "ips", "protocols"};
+constexpr string_view EMPTY_LIST_KEYS[] = {"clients", "ips", "protocols"};
+
+bool contains(string_view value, const string_view *begin, const string_view *end)
+{
+    return etl::find(begin, end, value) != end;
+}
+
 string_view nextLine(string_view &text)
 {
     // Callers supply nonempty text. Keep blank lines for line numbers and edit offsets.
@@ -277,10 +287,22 @@ size_t IniDocument::invalidLine() const
             bodyStart = remaining.data();
             continue;
         }
-        const auto key = assignment(line).key;
+        const auto field = assignment(line);
+        const auto key = field.key;
         if (!bodyStart || !validName(key) || !findKey({bodyStart, lineStart}, key).empty())
         {
             return number;
+        }
+        // Validate known list-valued settings at upload time, before a malformed
+        // value can be interpreted as a missing setting and silently use defaults.
+        if (contains(key, std::begin(LIST_KEYS), std::end(LIST_KEYS)))
+        {
+            const auto body = listBody(etl::trim_from_view(field.value, horizontalSpace));
+            if (!body || (contains(key, std::begin(EMPTY_LIST_KEYS), std::end(EMPTY_LIST_KEYS)) &&
+                          !etl::trim_from_view(*body, horizontalSpace).empty()))
+            {
+                return number;
+            }
         }
     }
     return 0;

@@ -107,6 +107,49 @@ public:
     void on_receive_unknown(const etl::imessage &) {}
 };
 
+TEST_CASE_METHOD(SemaphoreMockScope, "Section edits, full INI and Flash notify live config subscribers")
+{
+    struct Receiver : etl::message_router<Receiver, GATAS::ConfigUpdatedMsg>
+    {
+        int updates = 0;
+        bool txEnabled = false;
+        bool hasRecipient = false;
+        void on_receive(const GATAS::ConfigUpdatedMsg &msg)
+        {
+            ++updates;
+            if (msg.appliesTo("Lr2021_1"))
+            {
+                txEnabled = msg.config.valueByPath(false, "Lr2021_1", "txEnabled");
+            }
+            if (msg.appliesTo("GDLoverUDP"))
+            {
+                hasRecipient = msg.config.ipPortBypath("GDLoverUDP", "ips/0").ip != UINT32_MAX;
+            }
+        }
+        void on_receive_unknown(const etl::imessage &) {}
+    } receiver;
+
+    uint8_t ram[4096] = {}, flash[4096] = {}, binary[4096] = {};
+    InMemoryStore ramStore(4096, ram), flashStore(4096, flash), binaryStore(4096, binary);
+    GATAS::ThreadSafeBus<8> bus;
+    Config config(bus, ramStore, flashStore, binaryStore, DEFAULT_GATAS_CONFIG);
+    config.postConstruct();
+    bus.subscribe(receiver);
+    REQUIRE(config.setData("[Lr2021_1]\ntxEnabled=true\n", "/api/Config/Lr2021_1.ini"));
+    REQUIRE(receiver.txEnabled);
+    REQUIRE(config.setData("[GDLoverUDP]\nips.0.ip=192.0.2.1\nips.0.port=4000\n", "/api/Config/GDLoverUDP.ini"));
+    REQUIRE(receiver.hasRecipient);
+    REQUIRE(config.setData("[General]\nsignature=250801\n[Lr2021_1]\ntxEnabled=false\n", "/api/Config.ini"));
+    REQUIRE_FALSE(receiver.txEnabled);
+    REQUIRE_FALSE(receiver.hasRecipient);
+    receiver.txEnabled = true;
+    receiver.hasRecipient = true;
+    REQUIRE(config.setData("{}", "/api/Config/SaveBr.json"));
+    REQUIRE_FALSE(receiver.txEnabled);
+    REQUIRE_FALSE(receiver.hasRecipient);
+    REQUIRE(receiver.updates == 4);
+}
+
 TEST_CASE_METHOD(SemaphoreMockScope, "Configuration saves and web system actions", "[device-actions]")
 {
     uint8_t ram[4096] = {}, flash[4096] = {}, binary[4096] = {};
@@ -389,6 +432,25 @@ privacy=false
         REQUIRE_FALSE(config.gaTasConfig().privacy);
     }
 
+    SECTION("Disabled and unrecognized protocol modes never enter the active list")
+    {
+        REQUIRE(config.setData(
+            R"ini([aircraft.XX-XXX]
+address=12345678
+protocols.0.OGN.mode=OFF
+protocols.1.FLARM.mode=
+protocols.2.ADSL.mode=RX_T
+protocols.3.ADSB.mode=OFF
+protocols.4.ADSB.mode=invalid
+protocols.5.FANET.mode=TX
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
+        const auto protocols = config.gaTasConfig().protocols;
+        REQUIRE(protocols.size() == 1);
+        REQUIRE(protocols.front().protocol == GATAS::ConspicuityProtocol::FANET);
+        REQUIRE(protocols.front().isTx());
+        REQUIRE_FALSE(protocols.front().isRx());
+    }
+
     SECTION("ADSB occupies an RX-only protocol slot")
     {
         REQUIRE(config.setData(
@@ -397,10 +459,10 @@ callSign=XX-XXX
 address=12345678
 addressType=OGN
 category=Small
-protocols.0.OGN.mode=RT
-protocols.1.ADSL.mode=RT
-protocols.2.FLARM.mode=RT
-protocols.3.FANET.mode=RT
+protocols.0.OGN.mode=RX_TX
+protocols.1.ADSL.mode=RX_TX
+protocols.2.FLARM.mode=RX_TX
+protocols.3.FANET.mode=RX_TX
 protocols.4.ADSB.mode=RX_TX
 )ini", "/api/Config/aircraft.XX-XXX.ini"));
         const auto configured = config.gaTasConfig();
@@ -419,8 +481,8 @@ addressType=OGN
 category=Small
 protocols.0.ADSB.mode=TX
 protocols.1.ADSB.mode=RX
-protocols.2.MLAT.mode=RT
-protocols.3.ADSL.mode=RT
+protocols.2.MLAT.mode=RX_TX
+protocols.3.ADSL.mode=RX_TX
 protocols.4.OGN.mode=RX
 )ini", "/api/Config/aircraft.XX-XXX.ini"));
 
@@ -432,6 +494,35 @@ protocols.4.OGN.mode=RX
         REQUIRE(protocols[2].protocol == GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR);
         REQUIRE(protocols[3].protocol == GATAS::ConspicuityProtocol::OGN);
         REQUIRE(protocols[3].mode == GATAS::ProtocolMode::RX);
+    }
+
+    SECTION("Module and port lists trim spaces and tabs and skip empty fields")
+    {
+        REQUIRE(config.setData("[Modules]\nmodules=[, Ogn1 , ,\tFlarm\t,,]\n", "/api/Config/Modules.ini"));
+        REQUIRE(config.isModuleEnabled("Ogn1"));
+        REQUIRE(config.isModuleEnabled("Flarm"));
+        REQUIRE_FALSE(config.isModuleEnabled("Flarm2"));
+        REQUIRE_FALSE(config.isModuleEnabled(""));
+
+        REQUIRE(config.setData("[GDLoverUDP]\ndefaultPorts=[, 4000 , ,\t4001\t,,]\n", "/api/Config/GDLoverUDP.ini"));
+        REQUIRE(config.valueByPath(-1, "GDLoverUDP", "defaultPorts/0") == 4000);
+        REQUIRE(config.valueByPath(-1, "GDLoverUDP/defaultPorts/1", "") == 4001);
+        REQUIRE(config.valueByPath(-1, "GDLoverUDP", "defaultPorts/2") == -1);
+    }
+
+    SECTION("INI lists require brackets and preserve existing settings on rejection")
+    {
+        REQUIRE(config.setData("[Modules]\nmodules=[Ogn1]\n", "/api/Config/Modules.ini"));
+        REQUIRE_FALSE(config.setData("[Modules]\nmodules=Ogn1,Flarm\n", "/api/Config/Modules.ini"));
+        REQUIRE_FALSE(config.setData("[Modules]\nmodules=\"[Flarm]\"\n", "/api/Config/Modules.ini"));
+        REQUIRE_FALSE(config.setData("[General]\nsignature=250801\n[Modules]\nmodules=[Flarm\n", "/api/Config.ini"));
+        REQUIRE(config.isModuleEnabled("Ogn1"));
+        REQUIRE(config.setData("[Modules]\nmodules=[]\n", "/api/Config/Modules.ini"));
+        REQUIRE_FALSE(config.isModuleEnabled("Ogn1"));
+        REQUIRE_FALSE(config.setData("[GDLoverUDP]\ndefaultPorts=4000\n", "/api/Config/GDLoverUDP.ini"));
+        REQUIRE(config.setData("[GDLoverUDP]\ndefaultPorts=[]\nips=[]\n", "/api/Config/GDLoverUDP.ini"));
+        REQUIRE(config.valueByPath(-1, "GDLoverUDP", "defaultPorts/0") == -1);
+        REQUIRE_FALSE(config.setData("[Radio]\ncapabilities=[[Gfsk868]]\n", "/api/Config/Radio.ini"));
     }
 
     SECTION("Arrays")
@@ -600,10 +691,10 @@ addressType=FLARM
 category=Surface Vehicle
 privacy=0
 noTrack=0
-protocols.0.OGN.mode=RT
-protocols.1.FLARM.mode=T
-protocols.2.ADSL.mode=RT
-protocols.3.FANET.mode=RT
+protocols.0.OGN.mode=RX_TX
+protocols.1.FLARM.mode=TX
+protocols.2.ADSL.mode=RX_TX
+protocols.3.FANET.mode=RX_TX
 )ini";
         REQUIRE(config.setData(aircraft, "/api/Config/aircraft.XX-XXX.ini") == true);
 
@@ -844,6 +935,26 @@ TEST_CASE("INI lookup distinguishes prefixes, empty values and dotted sections",
     REQUIRE(4 == GATAS::IniDocument("[s]\nk=\n# k=1\n k =2").invalidLine());
     REQUIRE(3 == GATAS::IniDocument("[s]\n[t]\n[s]").invalidLine());
     REQUIRE(0 == GATAS::IniDocument("[s]\nk=1\n[t]\nk=2").invalidLine());
+    const auto listDocument = [](const char *key, const char *value)
+    {
+        etl::string<128> text("[s]\n");
+        text.append(key);
+        text.append("=");
+        text.append(value);
+        text.append("\n");
+        return GATAS::IniDocument(text);
+    };
+    for (const auto key : {"modules", "defaultPorts", "capabilities", "clients", "ips", "protocols"})
+    {
+        REQUIRE(0 == listDocument(key, "[]").invalidLine());
+        REQUIRE(0 == listDocument(key, "[one, two]").invalidLine());
+        REQUIRE(2 == listDocument(key, "one,two").invalidLine());
+        REQUIRE(2 == listDocument(key, "[one").invalidLine());
+    }
+    for (const auto key : {"clients", "ips", "protocols"})
+    {
+        REQUIRE(2 == listDocument(key, "[one]").invalidLine());
+    }
 }
 
 TEST_CASE("INI float conversion requires a complete number", "[ini]")

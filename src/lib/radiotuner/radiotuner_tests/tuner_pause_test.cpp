@@ -34,6 +34,29 @@ namespace
     };
 }
 
+TEST_CASE("Replacing a TX mode with a disabled or invalid mode clears the TX schedule", "[config]")
+{
+    ResetMocks reset;
+    CoreUtils::init();
+    etl::message_bus<4> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    ownship.init(CoreUtils::sharedSpinLock());
+    RadioTunerTx transmitter(bus, config, ownship);
+    transmitter.currentZone = CountryRegulations::Zone::ZONE1;
+    GATAS::ProtocolConfig protocol{GATAS::ConspicuityProtocol::FLARM, GATAS::ProtocolMode::TX};
+    etl::span<GATAS::ProtocolConfig> protocols(&protocol, 1);
+    const char *mode = GENERATE(Catch::Generators::as<const char *>(), nullptr, "", "OFF", "RT", "T", "RX_T");
+    transmitter.assignProtocols(protocols);
+    REQUIRE_FALSE(transmitter.protocolTxEvents.empty());
+    protocol.mode = GATAS::stringToProtocolMode(mode);
+    REQUIRE(protocol.mode == GATAS::ProtocolMode::OFF);
+    REQUIRE_FALSE(protocol.isRx());
+    REQUIRE_FALSE(protocol.isTx());
+    transmitter.assignProtocols(protocols);
+    REQUIRE(transmitter.protocolTxEvents.empty());
+}
+
 TEST_CASE("Timed out tuner pauses release delayed workers", "[pause]")
 {
     const bool rx = GENERATE(true, false);
