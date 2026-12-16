@@ -76,6 +76,11 @@ endif()
 set(OUTPUT_NAME "GATAS_${PICO_PLATFORM}")
 project(${OUTPUT_NAME} C CXX ASM)
 
+option(GATAS_MODE_S_PROFILE "Measure FreeRTOS idle time during receiver A/B tests" OFF)
+if(GATAS_MODE_S_PROFILE)
+  add_compile_definitions(GATAS_MODE_S_PROFILE=1)
+endif()
+
 set(GATAS_CLOCK_SPEED "266" CACHE STRING "System clock: Default (SDK), 200 or 266 MHz")
 set_property(CACHE GATAS_CLOCK_SPEED PROPERTY STRINGS Default 200 266)
 if(GATAS_CLOCK_SPEED STREQUAL "Default")
@@ -143,6 +148,12 @@ endif()
 add_executable(${PROJECT_NAME} main.cpp IdleMemory.c lwip_core_lock.c)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../vendor vendorLib)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../lib globalLib)
+
+option(GATAS_MODE_S "Enable LR2021 Mode S classification and pressure monitoring" ON)
+if(GATAS_MODE_S)
+  target_compile_definitions(adsbdecoder PRIVATE GATAS_MODE_S=1)
+  target_compile_definitions(tranceiver PRIVATE GATAS_MODE_S=1)
+endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}

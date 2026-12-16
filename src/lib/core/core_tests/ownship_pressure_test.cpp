@@ -53,6 +53,64 @@ TEST_CASE("Ownship upload expires physical pressure and never uploads the calcul
     REQUIRE(raw[27] == 0);
 }
 
+TEST_CASE("Own transponder is local and never displaces a physical sensor on the V3 wire", "[pressure]")
+{
+    CoreUtils::init();
+    GATAS::OwnshipState state;
+    state.init(CoreUtils::sharedSpinLock());
+    state.selectTransponder(0x502cd1);
+    time_us_64_SET(1'000'000);
+    state.reportTransponderAltitude(0x502cd1, 2000, false);
+    time_us_64_SET(1'099'999);
+    state.reportTransponderAltitude(0x502cd1, 2000, false);
+    REQUIRE_FALSE(state.selectedPressureAltitude());
+    time_us_64_SET(2'000'000);
+    state.reportTransponderAltitude(0x502cd1, 2200, false);
+    REQUIRE_FALSE(state.selectedPressureAltitude());
+    time_us_64_SET(3'000'000);
+    state.reportTransponderAltitude(0x502cd1, 2100, false);
+    REQUIRE(state.selectedPressureAltitude());
+    REQUIRE_FALSE(state.sensorPressureAltitude());
+    state.updateBarometricPressure(GATAS::BarometricSource::Internal,
+        {1013.25f, GATAS::PressureSource::PressureSensor}, 3000);
+    REQUIRE(GATAS::PressureSource::OwnTransponder == state.selectedPressureAltitude(3000)->method);
+
+    GATAS::OwnshipPositionInfo ownship{};
+    constexpr auto size = BinaryMessages::serializeOwnshipPositionSizeV3().items(1);
+    uint8_t raw[size] = {};
+    etl::bit_stream_writer local(raw, size, etl::endian::big);
+    BinaryMessages::serializeOwnshipPositionV3(local, ownship, state.selectedPressureAltitude(3000));
+    REQUIRE(0x80 == raw[26]);
+    REQUIRE(0 == raw[27]);
+    etl::bit_stream_writer measured(raw, size, etl::endian::big);
+    BinaryMessages::serializeOwnshipPositionV3(measured, ownship, state.sensorPressureAltitude(3000));
+    REQUIRE(0 == raw[26]);
+    REQUIRE(0 == raw[27]);
+
+    // A conflicting Comm-B reply cannot revoke an independently confirmed altitude.
+    time_us_64_SET(4'000'000);
+    state.reportTransponderAltitude(0x502cd1, 2300, true);
+    REQUIRE(GATAS::PressureSource::OwnTransponder == state.selectedPressureAltitude()->method);
+    REQUIRE(state.selectedPressureAltitude()->metres == Catch::Approx(2100 * FT_TO_M));
+
+    time_us_64_SET(8'000'000);
+    state.reportTransponderAltitude(0x502cd1, 2100, true);
+    REQUIRE(GATAS::PressureSource::OwnTransponder == state.selectedPressureAltitude(8000)->method);
+    time_us_64_SET(33'000'000);
+    state.updateBarometricPressure(GATAS::BarometricSource::Internal,
+        {1013.25f, GATAS::PressureSource::PressureSensor}, 33000);
+    state.reportTransponderAltitude(0x502cd1, 2100, true);
+    REQUIRE(GATAS::PressureSource::OwnTransponder == state.selectedPressureAltitude(33000)->method);
+    time_us_64_SET(33'000'001);
+    REQUIRE(GATAS::PressureSource::PressureSensor == state.selectedPressureAltitude(33000)->method);
+    state.selectTransponder(0xa82aa0);
+    state.reportTransponderAltitude(0x502cd1, 2100, false);
+    time_us_64_SET(39'000'000);
+    state.reportTransponderAltitude(0x502cd1, 2100, false);
+    REQUIRE_FALSE(state.selectedPressureAltitude(39000));
+    time_us_64_SET(0);
+}
+
 TEST_CASE("Ownship pressure V1 matches server bytes and ignores QNH", "[binarymessages][pressure]")
 {
     REQUIRE(BinaryMessages::DataType::OWNSHIP_PRESSURE_V1 == 11);
@@ -123,7 +181,7 @@ TEST_CASE("COBS pressure updates source state before notifying and recovers afte
 {
     CoreUtils::init();
     time_us_Value = 12'345'678;
-    const auto now = CoreUtils::msSinceEpoch();
+    const auto now = CoreUtils::monotonic() / 1'000;
     GATAS::OwnshipState state;
     state.init(CoreUtils::sharedSpinLock());
     etl::message_bus<2> bus;
@@ -141,7 +199,7 @@ TEST_CASE("COBS pressure updates source state before notifying and recovers afte
     handler.handle(0.0f, 0.0f, rest);
     REQUIRE(receiver.samples.size() == 2);
     REQUIRE(receiver.samples[0].value.pressurehPa == Catch::Approx(1013.3f));
-    REQUIRE(receiver.samples[0].msSinceEpoch == now);
+    REQUIRE(receiver.samples[0].observedMs == now);
     REQUIRE(receiver.samples[0].valid);
     REQUIRE_FALSE(receiver.samples[1].valid);
     REQUIRE(receiver.samples[1].value.pressurehPa == GATAS::INVALID_PRESSSURE_HPA);
@@ -201,7 +259,7 @@ TEST_CASE("External COBS pressure cannot overwrite fresh internal pressure", "[b
     time_us_Value = 12'345'678;
     GATAS::OwnshipState state;
     state.init(CoreUtils::sharedSpinLock());
-    const auto now = CoreUtils::msSinceEpoch();
+    const auto now = CoreUtils::monotonic() / 1'000;
     state.updateBarometricPressure(GATAS::BarometricSource::Internal,
         {898.7628f, GATAS::PressureSource::PressureSensor}, now);
     etl::message_bus<2> bus;
@@ -215,7 +273,7 @@ TEST_CASE("External COBS pressure cannot overwrite fresh internal pressure", "[b
     const auto snapshot = state.loadPressureState();
     const auto &internal = snapshot.sample(GATAS::BarometricSource::Internal, GATAS::PressureSource::PressureSensor);
     REQUIRE(internal.value.pressurehPa == 898.7628f);
-    REQUIRE(internal.msSinceEpoch == now);
+    REQUIRE(internal.observedMs == now);
     REQUIRE(snapshot.sample(GATAS::BarometricSource::External, GATAS::PressureSource::PressureSensor).valid);
     REQUIRE(snapshot.sample(GATAS::BarometricSource::External, GATAS::PressureSource::Calculated).valid);
     REQUIRE(state.calculatePressureAltitude().value() == Catch::Approx(1000.0f).margin(0.1f));

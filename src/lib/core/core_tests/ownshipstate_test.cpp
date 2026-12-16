@@ -140,7 +140,7 @@ TEST_CASE("Out-of-range preferred pressure falls back to a valid source", "[owns
     REQUIRE(state.calculatePressureAltitude(102).value() == Catch::Approx(0.0f).margin(0.1f));
 }
 
-TEST_CASE("Pressure expiry handles epoch clock corrections", "[ownshipstate]")
+TEST_CASE("Pressure rejects future and expired monotonic timestamps", "[ownshipstate]")
 {
     GATAS::OwnshipState state;
     state.init(spin_lock_instance(0));
@@ -152,7 +152,7 @@ TEST_CASE("Pressure expiry handles epoch clock corrections", "[ownshipstate]")
     REQUIRE(state.calculatePressureAltitude(now - 100'000).value() == Catch::Approx(1000.0f).margin(0.1f));
 }
 
-TEST_CASE("ADS-B pressure reference stays local, rate limited, and below measured pressure", "[ownshipstate]")
+TEST_CASE("ADS-B pressure fallback requires two nearby aircraft with agreeing offsets", "[ownshipstate]")
 {
     GATAS::OwnshipState state;
     state.init(spin_lock_instance(0));
@@ -168,23 +168,77 @@ TEST_CASE("ADS-B pressure reference stays local, rate limited, and below measure
         return state.selectedPressureAltitude(nowMs);
     };
     state.updateAdsbAltitudeDifference(1, 60, 0, 0, 1);
-    REQUIRE(740 == selectedAt(1000)->metres);
-    state.updateAdsbAltitudeDifference(2, -100, 0, 0, 6);
-    REQUIRE(740 == selectedAt(6000)->metres);
+    REQUIRE_FALSE(selectedAt(1000));
+    state.updateAdsbAltitudeDifference(2, 50, 0, 0, 6);
+    REQUIRE(745 == selectedAt(6000)->metres);
     state.updateAdsbAltitudeDifference(1, 0, 0, 0, 6);
-    REQUIRE(800 == selectedAt(6000)->metres);
+    REQUIRE_FALSE(selectedAt(6000));
     state.updateBarometricPressure(Origin::External, {1013.25f, Source::Calculated}, 6000);
-    REQUIRE(Source::ADSBDerived == selectedAt(6000)->method);
+    REQUIRE(Source::Calculated == selectedAt(6000)->method);
     state.updateBarometricPressure(Origin::External, {1013.25f, Source::PressureSensor}, 6000);
     REQUIRE(Source::PressureSensor == selectedAt(6000)->method);
     state.updateBarometricPressure(Origin::External, {GATAS::INVALID_PRESSSURE_HPA, Source::PressureSensor}, 6000);
-    REQUIRE(Source::ADSBDerived == selectedAt(6000)->method);
-    own.ellipseHeight = 950;
-    REQUIRE(950 == selectedAt(156'000)->metres);
-    state.updateAdsbAltitudeDifference(2, -100, 0, 0, 156);
-    REQUIRE(950 == selectedAt(156'000)->metres);
-    state.updateBarometricPressure(Origin::External, {1013.25f, Source::Calculated}, 157'000);
-    REQUIRE(Source::Calculated == selectedAt(157'000)->method);
-    state.updateAdsbAltitudeDifference(2, -100, 0, 0, 157);
-    REQUIRE(1050 == selectedAt(157'000)->metres);
+    REQUIRE(Source::Calculated == selectedAt(6000)->method);
+    state.updateAdsbAltitudeDifference(1, 60, 0, 0, 10);
+    state.updateAdsbAltitudeDifference(2, 50, 0, 0, 10);
+    REQUIRE(Source::ADSBDerived == selectedAt(12'000)->method);
+    REQUIRE(745 == selectedAt(12'000)->metres);
+    REQUIRE_FALSE(selectedAt(41'000));
+    state.updateAdsbAltitudeDifference(2, 50, 10'000, 0, 42);
+    REQUIRE_FALSE(selectedAt(42'000));
+
+    // A later position reuses the original offset timestamp, even after a newer aircraft report.
+    state.updateAdsbAltitudeDifference(2, 30, 0, 0, 65);
+    state.updateAdsbAltitudeDifference(1, 60, 0, 0, 50);
+    REQUIRE(755 == selectedAt(80'000)->metres);
+    REQUIRE_FALSE(selectedAt(81'000));
+}
+
+TEST_CASE("Clock corrections cannot expire or revive pressure samples", "[ownshipstate]")
+{
+    GATAS::OwnshipState state;
+    state.init(spin_lock_instance(0));
+    const auto start = time_us_64();
+    const auto epoch = CoreUtils::msSinceEpoch();
+    state.updateBarometricPressure(Origin::Internal, {1013.25f, Source::PressureSensor});
+    time_us_64_SET(start + 5'000'000);
+    CoreUtils::setOffsetMsSinceEpoch(epoch + 60'000);
+    const auto fresh = state.sensorPressureAltitude();
+    time_us_64_SET(start + 5'001'000);
+    CoreUtils::setOffsetMsSinceEpoch(epoch + 2'000);
+    const auto expired = state.selectedPressureAltitude();
+    time_us_64_SET(start);
+    CoreUtils::setOffsetMsSinceEpoch(epoch);
+    REQUIRE(fresh);
+    REQUIRE_FALSE(expired);
+}
+
+TEST_CASE("Full ADS-B cache keeps the newest agreeing aircraft", "[ownshipstate]")
+{
+    GATAS::OwnshipState state;
+    state.init(spin_lock_instance(0));
+    const auto start = time_us_64();
+    time_us_64_SET(7'000'000);
+    GATAS::OwnshipPositionInfo own{};
+    own.timestamp = CoreUtils::timeUs32();
+    own.ellipseHeight = 800;
+    state.location.store(own);
+    for (int i = 1; i <= 6; ++i)
+    {
+        state.updateAdsbAltitudeDifference(i, 40 * i - 180, 0, 0, i);
+    }
+    const auto before = state.selectedPressureAltitude();
+    state.updateAdsbAltitudeDifference(7, 65, 0, 0, 7);
+    state.updateAdsbAltitudeDifference(6, -100, 0, 0, 5);
+    const auto selected = state.selectedPressureAltitude();
+    time_us_64_SET(start);
+    REQUIRE_FALSE(before);
+    REQUIRE(selected);
+    REQUIRE(selected->method == Source::ADSBDerived);
+    REQUIRE(selected->metres == 737.5f);
+    for (const auto &candidate : state.loadPressureState().adsbOffsets)
+    {
+        REQUIRE(candidate);
+        REQUIRE(candidate->icao != 1);
+    }
 }

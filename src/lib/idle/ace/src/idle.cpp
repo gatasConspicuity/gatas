@@ -6,7 +6,8 @@
 
 void Idle::start()
 {
-    if (xTaskCreate(idleTask, Idle::NAME.cbegin(), configMINIMAL_STACK_SIZE + 512, this, tskIDLE_PRIORITY + 6, &taskHandle) != pdPASS)
+    // Changed from 512 to 768 after a Stack OVerflow 15 Dec 2026
+    if (xTaskCreate(idleTask, Idle::NAME.cbegin(), configMINIMAL_STACK_SIZE + 768, this, tskIDLE_PRIORITY + 6, &taskHandle) != pdPASS)
     {
         cancel_repeating_timer(&timer);
         BaseModule::setModuleStatus(NAME, GATAS::PostConstruct::TASK_ERROR);

@@ -79,23 +79,24 @@ const uint32_t mode_s_checksum_table[112] = {
     0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000,
     0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000};
 
+// Keep the per-bit table above for Manchester correction. Each nibble
+// advances the 24-bit Mode S CRC by four bits, most significant bit first.
+// Polynomial 0xfff409, equivalent to XORs of entries 84 through 87 above.
+static constexpr uint32_t crcNibbles[16] = {
+    0x000000, 0xfff409, 0x001c1b, 0xffe812, 0x003836, 0xffcc3f, 0x00242d, 0xffd024,
+    0x00706c, 0xff8465, 0x006c77, 0xff987e, 0x00485a, 0xffbc53, 0x005441, 0xffa048};
+
 uint32_t mode_s_checksum(const uint8_t *msg, int bits)
 {
   uint32_t crc = 0;
-  int offset = (bits == 112) ? 0 : (112 - 56);
-  int j;
-
-  for (j = 0; j < bits; j++)
+  // Exclude the three received parity bytes. Mask off overflow at the end.
+  for (int i = 0; i < bits / 8 - 3; ++i)
   {
-    int byte = j / 8;
-    int bit = j % 8;
-    int bitmask = 1 << (7 - bit);
-
-    // If bit is set, xor with corresponding table entry.
-    if (msg[byte] & bitmask)
-      crc ^= mode_s_checksum_table[j + offset];
+    crc ^= static_cast<uint32_t>(msg[i]) << 16;
+    crc = (crc << 4) ^ crcNibbles[(crc >> 20) & 0xf];
+    crc = (crc << 4) ^ crcNibbles[(crc >> 20) & 0xf];
   }
-  return crc; // 24 bit checksum.
+  return crc & 0xffffffu;
 }
 
 // Given the Downlink Format (DF) of the message, return the message length in
@@ -362,10 +363,8 @@ int32_t decode_ac12_field(const uint8_t *msg, uint8_t *unit)
 
 static const char ais_charset[] = "?ABCDEFGHIJKLMNOPQRSTUVWXYZ????? ???????????????0123456789??????";
 
-void mode_s_decode_phase1(mode_s_t *self, struct mode_s_msg *mm, const uint8_t *msg_incomming)
+void mode_s_decode_phase1(mode_s_t *self, struct mode_s_msg *mm, const uint8_t *msg_incomming, bool checkCrc)
 {
-  uint32_t crc2; // Computed CRC, used to verify the message CRC.
-
   // Work on our local copy
   memcpy(mm->msg, msg_incomming, MODE_S_LONG_MSG_BYTES);
   uint8_t *msg = mm->msg;
@@ -378,11 +377,10 @@ void mode_s_decode_phase1(mode_s_t *self, struct mode_s_msg *mm, const uint8_t *
   mm->crc = ((uint32_t)msg[(mm->msgbits / 8) - 3] << 16) |
             ((uint32_t)msg[(mm->msgbits / 8) - 2] << 8) |
             (uint32_t)msg[(mm->msgbits / 8) - 1];
-  crc2 = mode_s_checksum(msg, mm->msgbits);
 
   // Check CRC and fix single bit errors using the CRC when possible (DF 11 and 17).
   mm->errorbit = -1; // No error
-  mm->crcok = (mm->crc == crc2);
+  mm->crcok = !checkCrc || mm->crc == mode_s_checksum(msg, mm->msgbits);
 
   if (!mm->crcok && self->fix_errors && (mm->msgtype == 11 || mm->msgtype == 17))
   {
@@ -432,6 +430,7 @@ void mode_s_decode_phase2(mode_s_t *self, struct mode_s_msg *mm)
   // base ten number tha happens to represent the four octal numbers.
   //
   // For more info: http://en.wikipedia.org/wiki/Gillham_code
+  if (mm->msgtype == 5 || mm->msgtype == 21)
   {
     int a, b, c, d;
 

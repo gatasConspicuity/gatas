@@ -36,6 +36,12 @@ namespace
     spin_lock_t *claimedSpinLock = nullptr;
 }
 
+#if defined(PICO_RP2040) || defined(PICO_RP2350)
+extern "C" {
+    extern char __StackLimit, __bss_end__;
+}
+#endif
+
 namespace CoreUtils
 {
 void init()
@@ -130,7 +136,6 @@ const etl::vector<GATAS::Modulename, 7> parsePath(const etl::string_view path, c
 size_t getTotalHeap(void)
 {
 #if defined(PICO_RP2040) || defined(PICO_RP2350)
-    extern char __StackLimit, __bss_end__;
     return static_cast<size_t>(
         reinterpret_cast<uintptr_t>(&__StackLimit) -
         reinterpret_cast<uintptr_t>(&__bss_end__));

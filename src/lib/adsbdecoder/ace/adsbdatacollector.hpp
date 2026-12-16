@@ -33,6 +33,7 @@ struct AdsbCombinedDataStatus
     GATAS::AircraftCategory category = GATAS::AircraftCategory::UNKNOWN;
     GATAS::TrafficIngress positionIngress = GATAS::TrafficIngress::Unknown;
     uint8_t pressureAltAgeSeconds = 0; // Whole second boundaries crossed as of lastSeenSeconds
+    uint8_t gnssMinusBaroAgeSeconds = 0;
     uint8_t flags = 0;
 
     static constexpr uint8_t ALTITUDE_IS_PRESSURE = 1 << 0;
@@ -69,6 +70,7 @@ struct AdsbCombinedDataStatus
     {
         const uint32_t elapsed = nowSeconds - lastSeenSeconds;
         pressureAltAgeSeconds += etl::min<uint32_t>(elapsed, UINT8_MAX - pressureAltAgeSeconds);
+        gnssMinusBaroAgeSeconds += etl::min<uint32_t>(elapsed, UINT8_MAX - gnssMinusBaroAgeSeconds);
         lastSeenSeconds = nowSeconds;
     }
 

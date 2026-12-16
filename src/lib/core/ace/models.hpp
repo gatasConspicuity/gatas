@@ -660,7 +660,8 @@ namespace GATAS
         Unavailable = 0,
         Calculated = 1,
         PressureSensor = 2,
-        ADSBDerived = 3 // Local altitude offset; never an ambient-pressure wire source
+        ADSBDerived = 3, // Local altitude offset; never an ambient-pressure wire source
+        OwnTransponder = 4 // Local pressure altitude only, never an ambient-pressure wire source
     };
 
     struct BarometricPressure

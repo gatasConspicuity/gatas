@@ -13,6 +13,7 @@ distinct; a passing build does not verify radio or device behavior.
 | ADS-B replay through Dump1090Client | [Replay server and sample data](testdata/adsb/README.md) | Node.js and a network connection to the device |
 | UDP and aircraft-tracker counters over time | [CSV monitor](tools/monitor_aircraft_tracker.py) | The device IP address |
 | Runtime stability and recovery | [Runtime review and bench checklist](runtime-review-checklist.md) | The listed board, workload, and measurements |
+| LR2021 Mode S / DF17 reception on RP2040 | [Live antenna test report](lr2021-mode-s.md) | RP2040 with LR2021 and a 1090 MHz antenna; transmit disabled |
 
 ## Radio bench coverage
 

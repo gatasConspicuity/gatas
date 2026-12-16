@@ -127,6 +127,13 @@ TEST_CASE("AircraftTracker diagnostics contain one comma-separated row per aircr
     ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
                                          {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::Calculated});
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"None\"") != etl::string<4096>::npos);
+    ownshipState.selectTransponder(0x502cd1);
+    const auto before = time_us_64();
+    ownshipState.reportTransponderAltitude(0x502cd1, 2000, false);
+    time_us_64_SET(before + 250'000);
+    ownshipState.reportTransponderAltitude(0x502cd1, 2000, false);
+    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Own transponder\"") != etl::string<4096>::npos);
+    time_us_64_SET(before);
 }
 
 TEST_CASE("TrackerData filters expired output before maintenance including clock wrap", "[expiry]")

@@ -125,6 +125,18 @@ configRUN_TIME_COUNTER_TYPE getRuntimeCounterValue();
 #define configUSE_APPLICATION_TASK_TAG          0
 #endif
 
+// Use the existing microsecond timer without starting the UART diagnostics task.
+#ifdef GATAS_MODE_S_PROFILE
+#undef configGENERATE_RUN_TIME_STATS
+#undef configSHOW_RUN_TIME_STATS
+#define configGENERATE_RUN_TIME_STATS 1
+#define configSHOW_RUN_TIME_STATS 0
+void configureRuntimeStatsTimer(void);
+uint32_t getRuntimeCounterValue(void);
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() configureRuntimeStatsTimer()
+#define portGET_RUN_TIME_COUNTER_VALUE() getRuntimeCounterValue()
+#endif
+
 /* Co-routine related definitions. */
 #define configUSE_CO_ROUTINES                   0
 #define configMAX_CO_ROUTINE_PRIORITIES         1

@@ -2,11 +2,20 @@
 
 This document maps every message type to its sender(s) and receiver(s).
 
-ADSBDecoder updates OwnshipState directly with one nearby aircraft’s reported GNSS-minus-baro difference. The local ADS-B estimate uses fresh ownship WGS84 height and is selected only after existing pressure sources expire. Reference limits are less than 10 km horizontally and 750 m vertically. Updates are at least 5 seconds apart and expire after 150 seconds. A different aircraft can become the reference after that expiry.
+ADSBDecoder reads the selected aircraft at startup and on ConfigUpdatedMsg
+for Config or ADSBDecoder. An ICAO change clears pending and confirmed
+transponder altitude, nearby offsets and Local QNH votes. Only an active ICAO
+aircraft profile can use its own directly received transponder altitude.
+OwnshipState prefers a confirmed transponder altitude for 30 seconds, then
+a fresh internal or external pressure sensor. Next it can subtract the mean
+of two distinct nearby aircraft’s GNSS-minus-baro offsets from fresh ownship
+ellipsoid height. Both offsets must be within 30 m of one another and at
+most 30 seconds old. Reference limits are less than 10 km horizontally and
+750 m vertically. Selected altimeter settings are diagnostic only.
 
 GatasConnect sends ownship V3 (COBS type 14) through its existing UDP/Bluetooth
-routes. It copies the fresh selected pressure sample from OwnshipState and only
-uploads `PressureSource::PressureSensor`. The absolute pressure altitude is a
+routes. It queries physical sensors independently of the local transponder
+selection and only uploads `PressureSource::PressureSensor`. The absolute pressure altitude is a
 signed big-endian 16-bit number of metres at 1013.25 hPa in bytes 26–27; `0x8000`
 means unavailable (including calculated, stale or out-of-range pressure). The
 29-byte body ends with traffic response version 3 at byte 28. Zero and negative

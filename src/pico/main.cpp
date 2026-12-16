@@ -3,6 +3,7 @@
 #include <generated/default_config.hpp>
 
 /* System. */
+#include <algorithm>
 #include <stdio.h>
 #include <malloc.h>
 
@@ -87,50 +88,59 @@ uint32_t getFreeHeap(void)
     return getTotalHeap() - m.uordblks;
 }
 
-void registerModules()
-{
-    BaseModule::registerModule(AceSpi::NAMES[0], true);
-    BaseModule::registerModule(AceSpi::NAMES[1], true);
-    BaseModule::registerModule(Bmp280::NAME, true);
-    BaseModule::registerModule(Bmp580::NAME, true);
-    // BaseModule::registerModule(Config::NAME, true); // Uncomment if needed
-    BaseModule::registerModule(Gdl90Service::NAME, false);
-    BaseModule::registerModule(WifiService::NAME, false);
-    BaseModule::registerModule(Webserver::NAME, false);
-    BaseModule::registerModule(PicoRtc::NAME, false);
-    for (uint8_t i = 0; i < GATAS_MAX_RADIOS; ++i)
+static constexpr auto moduleTable = [] {
+    constexpr BaseModule::ModuleDefinition fixed[] = {
+        {AceSpi::NAMES[0], true},
+        {AceSpi::NAMES[1], true},
+        {Bmp280::NAME, true},
+        {Bmp580::NAME, true},
+        {Config::NAME, false},
+        {Gdl90Service::NAME, false},
+        {WifiService::NAME, false},
+        {Webserver::NAME, false},
+        {PicoRtc::NAME, false},
+        {RadioTunerTx::NAME, false},
+        {RadioTunerRx::NAME, false},
+        {RxDataFrameQueue::NAME, false},
+        {ADSBDecoder::NAME, false},
+        {Flarm2024::NAME, false},
+        {Ogn1::NAME, false},
+        {ADSLAce::NAME, false},
+        {GDLoverUDP::NAME, false},
+        {GpsDecoder::NAME, false},
+        {UbloxM8N::NAME, true},
+        {L76B::NAME, true},
+        {StaticGPS::NAME, false},
+        {SerialADSB::NAME, true},
+        {Dump1090Client::NAME, false},
+        {AircraftTracker::NAME, false},
+        {DataPort::NAME, false},
+        {AirConnect::NAME, false},
+        {GatasConnect::NAME, false},
+        {GatasConnectUDP::NAME, false},
+        {Bluetooth::NAME, false},
+        {FanetAce::NAME, false},
+        {Idle::NAME, false},
+    };
+    etl::array<BaseModule::ModuleDefinition, std::size(fixed) + 2 * GATAS_MAX_RADIOS> table{};
+    size_t index = 0;
+    for (const auto &entry : fixed)
     {
-        BaseModule::registerModule(Sx1262::NAMES[i], true);
-        BaseModule::registerModule(Lr2021::NAMES[i], !Lr2021::SCHEDULER_ONLY);
+        table[index++] = entry;
     }
-    BaseModule::registerModule(RadioTunerTx::NAME, false);
-    BaseModule::registerModule(RadioTunerRx::NAME, false);
-    BaseModule::registerModule(RxDataFrameQueue::NAME, false);
-    BaseModule::registerModule(ADSBDecoder::NAME, false);
-    BaseModule::registerModule(Flarm2024::NAME, false);
-    BaseModule::registerModule(Ogn1::NAME, false);
-    BaseModule::registerModule(ADSLAce::NAME, false);
-    BaseModule::registerModule(GDLoverUDP::NAME, false);
-    BaseModule::registerModule(GpsDecoder::NAME, false);
-    BaseModule::registerModule(UbloxM8N::NAME, true);
-    BaseModule::registerModule(L76B::NAME, true);
-    BaseModule::registerModule(StaticGPS::NAME, false);
-    BaseModule::registerModule(SerialADSB::NAME, true);
-    BaseModule::registerModule(Dump1090Client::NAME, false);
-    BaseModule::registerModule(AircraftTracker::NAME, false);
-    BaseModule::registerModule(DataPort::NAME, false);
-    BaseModule::registerModule(AirConnect::NAME, false);
-    BaseModule::registerModule(GatasConnect::NAME, false);
-    BaseModule::registerModule(GatasConnectUDP::NAME, false);
-    BaseModule::registerModule(Bluetooth::NAME, false);
-    BaseModule::registerModule(FanetAce::NAME, false);
-    BaseModule::registerModule(Idle::NAME, false);
+    for (size_t i = 0; i < GATAS_MAX_RADIOS; ++i)
+    {
+        table[index++] = {Sx1262::NAMES[i], true};
+        table[index++] = {Lr2021::NAMES[i], !Lr2021::SCHEDULER_ONLY};
+    }
+    // Keep the Monitor and postStart order independent of the startup sequence.
+    std::sort(table.begin(), table.end(), [](const auto &a, const auto &b) { return a.name < b.name; });
+    return table;
+}();
 
-    for (auto a : BaseModule::registeredModules())
-    {
-        printf("Registered %s\n", a.first.cbegin());
-    }
-}
+static_assert(std::adjacent_find(moduleTable.begin(), moduleTable.end(),
+                                 [](const auto &a, const auto &b) { return a.name == b.name; }) == moduleTable.end(),
+              "Duplicate module name");
 
 GATAS::GlobalPoolConfiguration pool;
 
@@ -261,7 +271,7 @@ static FlashStore permanentStore{PERMSTORE_NUM_SECTORS * FLASH_SECTOR_SIZE, FLAS
 // Used to store runtime information not stored in permanent store, counters, id's etc...
 static FlashStore binaryStore{BINSTORE_NUM_SECTORS * FLASH_SECTOR_SIZE, FLASH_SECTOR_SIZE * 4};
 
-static GATAS::ThreadSafeBus<24> bus;
+static GATAS::ThreadSafeBus<BaseModule::MAX_MODULES> bus;
 
 static Config config(bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG);
 volatile static bool loadIndicator = false;
@@ -287,11 +297,16 @@ static bool load(const etl::string_view str, etl::imessage_bus &bus, Configurati
     } heapLogger;
 #endif
 
-    auto registeredModules = BaseModule::registeredModules();
-
     printf("\nLoading %s ... ", str.cbegin());
 
-    if (registeredModules[str].hwCheck && !hasHardwareConfiguration(str, config))
+    const auto index = BaseModule::moduleIndex(str);
+    if (index == moduleTable.size())
+    {
+        printf("-> not Found ");
+        return false;
+    }
+
+    if (moduleTable[index].hwCheck && !hasHardwareConfiguration(str, config))
     {
         BaseModule::setModuleStatus(str, GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED);
         printf("not configured for this device, skipping ");
@@ -302,12 +317,6 @@ static bool load(const etl::string_view str, etl::imessage_bus &bus, Configurati
     {
         printf("disabled ");
         disabled(str, config);
-        return false;
-    }
-
-    if (!registeredModules.contains(str))
-    {
-        printf("-> not Found ");
         return false;
     }
 
@@ -449,9 +458,9 @@ static void loadModules(void *arg)
 
     // All successfully initialised modules have now completed start() and can
     // safely receive messages emitted by post-start lifecycle hooks.
-    for (const auto &registeredModule : BaseModule::registeredModules())
+    for (size_t i = 0; i < moduleTable.size(); ++i)
     {
-        const auto &moduleStatus = registeredModule.second;
+        const auto &moduleStatus = BaseModule::moduleStatus(i);
         if (moduleStatus.result == GATAS::PostConstruct::OK && moduleStatus.module != nullptr)
         {
             moduleStatus.module->postStart();
@@ -673,8 +682,7 @@ void vLaunch(void)
 {
     // Bootstrap
     BaseModule::initBase();
-    registerModules();
-    //    BaseModule::setModuleStatus(Configuration::NAME, &config);
+    BaseModule::registerModules(moduleTable);
     BaseModule::setModuleStatus(Config::NAME, &config);
 
     // Load all the modules

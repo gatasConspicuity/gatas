@@ -1,4 +1,5 @@
 #include "../webserver.hpp"
+#include "etl/map.h"
 
 /* System. */
 #include <stdio.h>
@@ -305,17 +306,17 @@ int fs_read_custom(struct fs_file *file, char *buffer, int count)
 void Webserver::getData(etl::string_stream &stream, const etl::string_view path) const
 {
     (void)path;
-    const auto registeredModules = BaseModule::registeredModules();
+    const auto modules = BaseModule::registeredModules();
     stream << "{";
     stream << "\"modules\":{";
 
-    for (auto it = registeredModules.cbegin(); it != registeredModules.cend(); it++)
+    for (size_t i = 0; i < modules.size(); ++i)
     {
-        stream << "\"" << it->first << "\": {\"poststatus\": " << (uint8_t)(it->second.result) << "}";
-        if (etl::next(it) != registeredModules.cend())
+        if (i)
         {
             stream << ",";
         }
+        stream << "\"" << modules[i].name << "\": {\"poststatus\": " << static_cast<uint8_t>(BaseModule::moduleStatus(i).result) << "}";
     }
     stream << "}";
     stream << ",\"memAlloc:err\":" << statistics.memAllocErr;

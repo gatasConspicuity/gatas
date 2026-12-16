@@ -4,6 +4,7 @@
 #include <map>
 #include <string>
 #include "ace/lr2021.hpp"
+#include "ace/sx1262.hpp"
 #include "../../radiotuner/ace/countryregulations_v2.hpp"
 #include "../lr2021driver/inc/lr20xx_hal.h"
 #include "mockconfig.h"
@@ -11,20 +12,8 @@
 
 namespace
 {
-struct RadioModuleRegistration
-{
-    explicit RadioModuleRegistration(etl::string_view name) : name(name)
-    {
-        BaseModule::registerModule(name, true);
-    }
-
-    ~RadioModuleRegistration()
-    {
-        BaseModule::registerModule(name, true);
-    }
-
-    const etl::string_view name;
-};
+constexpr etl::array<BaseModule::ModuleDefinition, 3> radioModules{{
+    {Sx1262::NAMES[0], true}, {Lr2021::NAMES[0], true}, {Lr2021::NAMES[1], true}}};
 
 RadioPins pins()
 {
@@ -926,7 +915,6 @@ TEST_CASE("transceiver rejects unsupported RX and TX requests")
     REQUIRE(radio.queued() == 0);
 }
 
-#include "ace/sx1262.hpp"
 namespace
 {
 class TestSx1262 : public Sx1262
@@ -1216,11 +1204,14 @@ TEST_CASE("SX1262 GFSK ignores the unused hardware CRC counter")
 
 TEST_CASE("failed transceivers can be deleted through BaseModule while preserving failure status")
 {
+    BaseModule::registerModules(radioModules);
+    xSemaphoreTakeValue = pdTRUE;
     etl::message_bus<8> bus;
     Config config(bus);
     REQUIRE_FALSE(static_cast<const BaseModule &>(config).canDelete());
 
     BaseModule *module = nullptr;
+    auto name = Sx1262::NAMES[0];
     SECTION("SX1262")
     {
         module = new Sx1262(bus, RadioPins{}, 0, false, false, 0);
@@ -1229,18 +1220,18 @@ TEST_CASE("failed transceivers can be deleted through BaseModule while preservin
     {
         SECTION("LR2021")
         {
+            name = Lr2021::NAMES[0];
             module = new Lr2021(bus, config, 0, 0);
         }
     }
 
-    const auto name = module->name();
     const auto result = module->postConstruct();
     REQUIRE(result != GATAS::PostConstruct::OK);
     BaseModule::setModuleStatus(name, result);
     REQUIRE(module->canDelete());
     delete module;
-    REQUIRE(BaseModule::registeredModules().at(name).module == nullptr);
-    REQUIRE(BaseModule::registeredModules().at(name).result == result);
+    REQUIRE(BaseModule::moduleStatus(BaseModule::moduleIndex(name)).module == nullptr);
+    REQUIRE(BaseModule::moduleStatus(BaseModule::moduleIndex(name)).result == result);
 }
 
 TEST_CASE("LR2021 scheduler-only switch bypasses hardware discovery")
@@ -1258,8 +1249,8 @@ TEST_CASE("mixed transceivers with matching configuration indices have distinct 
 {
     etl::message_bus<8> bus;
     Config config(bus);
-    RadioModuleRegistration sxRegistration(Sx1262::NAMES[0]);
-    RadioModuleRegistration lrRegistration(Lr2021::NAMES[0]);
+    BaseModule::registerModules(radioModules);
+    xSemaphoreTakeValue = pdTRUE;
     Sx1262 sx(bus, config, 0, 0);
     Lr2021 lr(bus, config, 0, 1);
     REQUIRE(GATAS::PostConstruct::OK == sx.startAndRegister(Sx1262::NAMES[0]));
@@ -1272,15 +1263,95 @@ TEST_CASE("mixed transceivers with matching configuration indices have distinct 
 
 TEST_CASE("failed radio identity can be reused by a different transceiver configuration")
 {
+    BaseModule::registerModules(radioModules);
+    xSemaphoreTakeValue = pdTRUE;
     etl::message_bus<8> bus;
     Config config(bus);
     auto *failed = new Sx1262(bus, RadioPins{}, 0, false, false, 0);
     REQUIRE(failed->postConstruct() == GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED);
     delete failed;
     REQUIRE(BaseModule::moduleByName(config, Radio::NAMES[0]) == nullptr);
-    RadioModuleRegistration replacementRegistration(Lr2021::NAMES[1]);
     Lr2021 replacement(bus, config, 1, 0);
     REQUIRE(GATAS::PostConstruct::OK == replacement.startAndRegister(Lr2021::NAMES[1]));
     REQUIRE(replacement.radio() == 0);
     REQUIRE(BaseModule::moduleByName(config, Radio::NAMES[0]) == &replacement);
+}
+
+TEST_CASE("LR2021 verifies the masked OOK write and restores the original byte after retry")
+{
+    Fixture f;
+    const auto &slot = CountryRegulations::ADSB_RX_TIMESLOT;
+    const GATAS::RadioParameters profile{&slot.radioConfig, &slot.rfConfig, slot.rfConfig.baseFrequency, 0};
+    RadioTest::ookTiming = 0x65;
+    RadioTest::ignoreTimingWrites = true;
+    f.radio.configure(profile, false, 0);
+    REQUIRE(f.radio.hasHalError());
+    REQUIRE(commandCount(0x020c) == 0);
+    REQUIRE(command(0x0105) == std::vector<uint8_t>{1, 5, 0xf3, 1, 0x50, 0, 0, 0, 0xff, 0, 0, 0, 0x18});
+
+    RadioTest::ignoreTimingWrites = false;
+    f.radio.configure(profile, false, 0);
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(RadioTest::ookTiming == 0x18);
+    f.radio.configure(parameters, false, 0);
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(RadioTest::ookTiming == 0x65);
+}
+
+TEST_CASE("LR2021 delivers a padded DF11 capture then DF17 without a prefix or FIFO restart")
+{
+    Fixture f;
+    const auto &slot = CountryRegulations::ADSB_RX_TIMESLOT;
+    f.radio.configure({&slot.radioConfig, &slot.rfConfig, slot.rfConfig.baseFrequency, 0}, false, 0);
+    f.radio.listen();
+    RadioTest::reset();
+    lrReply({0, 28, 80, 80, 0, 0});
+    lrReply({0, 56});
+
+    // Two replies captured on the bench on 2026-12-15. Reconstruct the
+    // ideal raw chips independently of the production Manchester tables.
+    constexpr uint8_t shortReply[]{0x5d, 0x89, 0x61, 0x8e, 0xa6, 0x06, 0xec};
+    constexpr uint8_t longReply[]{0x8d, 0x89, 0x61, 0x8e, 0x58, 0xaf, 0x86,
+                                  0x92, 0xd6, 0xf0, 0x36, 0xe9, 0xb9, 0xb1};
+    const auto append = [](const auto &reply)
+    {
+        for (auto byte : reply)
+        {
+            uint16_t chips = 0;
+            for (int bit = 7; bit >= 0; --bit)
+            {
+                chips = (chips << 2) | ((byte >> bit) & 1 ? 2 : 1);
+            }
+            RadioTest::response.push_back(chips >> 8);
+            RadioTest::response.push_back(chips & 255);
+        }
+    };
+    append(shortReply);
+    RadioTest::response.insert(RadioTest::response.end(), 14, 0); // invalid pairs past bit 56
+    append(longReply);
+    f.radio.receiveOOKPacket();
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(commandCount(0x020c) == 0);
+
+    struct Receiver : etl::message_router<Receiver, GATAS::RadioRxManchesterMsg>
+    {
+        uint8_t frames[2][14]{};
+        unsigned count = 0;
+        void on_receive(const GATAS::RadioRxManchesterMsg &msg)
+        {
+            REQUIRE(count < 2);
+            REQUIRE(msg.lengthBytes == 14);
+            REQUIRE(msg.errorSpan()[0] == 0);
+            REQUIRE(msg.errorSpan()[13] == (count ? 0 : 255));
+            etl::copy_n(msg.frame.get(), 14, frames[count++]);
+        }
+        void on_receive_unknown(const etl::imessage &) {}
+    } receiver;
+    f.bus.subscribe(receiver);
+    REQUIRE(f.queue.postConstruct() == GATAS::PostConstruct::OK);
+    REQUIRE_THROWS_AS(RadioTest::createdTask(&f.queue), RadioTest::EndTask);
+    f.bus.unsubscribe(receiver);
+    REQUIRE(receiver.count == 2);
+    REQUIRE(std::equal(shortReply, shortReply + 7, receiver.frames[0]));
+    REQUIRE(std::equal(longReply, longReply + 14, receiver.frames[1]));
 }

@@ -750,16 +750,17 @@ TEST_CASE("GDL90 service does not publish failed packets", "[gdl90]")
 
 TEST_CASE("GDL90 service reports task allocation failure", "[startup]")
 {
+    static constexpr etl::array<BaseModule::ModuleDefinition, 1> modules{{{Gdl90Service::NAME, false}}};
+    BaseModule::registerModules(modules);
     CoreUtils::init();
     GATAS::OwnshipState state;
     state.init(CoreUtils::sharedSpinLock());
     MockConfig config{bus};
-    BaseModule::registerModule(Gdl90Service::NAME, false);
     Gdl90Service service{bus, config, state};
     mockTaskCreateResult = -1;
     service.start();
     mockTaskCreateResult = pdPASS;
-    const auto &status = BaseModule::registeredModules().at(Gdl90Service::NAME);
+    const auto &status = BaseModule::moduleStatus(0);
     REQUIRE(status.result == GATAS::PostConstruct::TASK_ERROR);
     REQUIRE(status.module == nullptr);
 }

@@ -115,6 +115,15 @@ public:
         value = newValue;
     }
 
+    /** Copy a subset under the lock. Keep the callback short and non-blocking.
+     * Do not acquire locks or return pointers or views into the protected value. */
+    template <typename F>
+    auto load(F &&select) const
+    {
+        SpinlockGuard guard(lock);
+        return etl::forward<F>(select)(value);
+    }
+
     /** Modify in place under the lock. The callback must be short and must not
      * acquire locks, block, or retain references to the protected value. */
     template <typename F>

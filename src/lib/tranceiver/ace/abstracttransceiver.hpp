@@ -1,4 +1,6 @@
 #pragma once
+
+#include <atomic>
 #include "ace/basemodule.hpp"
 #include "ace/coreutils.hpp"
 #include "ace/messages.hpp"
@@ -55,6 +57,13 @@ protected:
         uint32_t unexpectedTimeout = 0;
         uint32_t txRecovery = 0;
     } statistics;
+
+    // One radio task writes these. Monitor reads individual counters across cores.
+    std::atomic<uint32_t> rxDoneIrqs{0};
+    std::atomic<uint32_t> fifoOverruns{0};
+    std::atomic<uint32_t> partialFifo{0};
+    std::atomic<uint32_t> rearmFailures{0};
+    uint16_t radioVersion = 0;
 
     static constexpr GATAS::LinkLayerConfig PROTOCOL_NONE{0, GATAS::ConspicuityProtocol::NONE, false, 0, 16, 64, 0, {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}, GATAS::CombinedRadioRx::None, false, 1, 0}; // NONE
 

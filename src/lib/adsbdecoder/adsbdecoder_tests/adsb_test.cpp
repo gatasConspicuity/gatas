@@ -17,6 +17,51 @@
 
 #include "adsbdecoder.hpp"
 
+TEST_CASE("Mode S CRC matches every single-bit syndrome and ignores received parity")
+{
+    for (int bits : {56, 112})
+    {
+        for (int bit = 0; bit < bits; ++bit)
+        {
+            uint8_t frame[14]{};
+            frame[bit / 8] = 0x80u >> (bit % 8);
+            REQUIRE(mode_s_checksum_table[112 - bits + bit] == mode_s_checksum(frame, bits));
+        }
+    }
+}
+
+TEST_CASE("Phase one verifies CRC by default and accepts a previously verified frame")
+{
+    mode_s_t state{};
+    mode_s_msg message{};
+    uint8_t frame[]{0x8d, 0x40, 0x62, 0x1d, 0x58, 0xc3, 0x82, 0xd6, 0x90, 0xc8, 0xac, 0x28, 0x63, 0xa7};
+    mode_s_decode_phase1(&state, &message, frame);
+    REQUIRE(message.crcok);
+    mode_s_decode_phase1(&state, &message, frame, false);
+    REQUIRE(message.crcok);
+    REQUIRE(0x40621du == message.aa);
+    REQUIRE(0x2863a7u == message.crc);
+    REQUIRE(-1 == message.errorbit);
+    frame[13] ^= 1;
+    mode_s_decode_phase1(&state, &message, frame);
+    REQUIRE_FALSE(message.crcok);
+}
+
+TEST_CASE("Only DF5 and DF21 decode the identity field")
+{
+    mode_s_t state{};
+    for (int df : {4, 5, 17, 20, 21})
+    {
+        mode_s_msg message{};
+        message.msgtype = df;
+        message.msg[2] = 0x1f;
+        message.msg[3] = 0xbf;
+        mode_s_decode_phase2(&state, &message);
+        const int expected = (df == 5 || df == 21) ? 7777 : 0;
+        REQUIRE(expected == message.identity);
+    }
+}
+
 class Test : public etl::message_router<Test, GATAS::IngressAircraftPositionMsg, GATAS::RadioRxManchesterMsg>
 {
 
@@ -56,7 +101,7 @@ etl::message_bus<4> bus;
 MockConfig mockConfig{bus};
 GATAS::OwnshipState ownshipState;
 
-static void sendDump1090Frame(etl::imessage_bus &bus, const uint8_t *frame)
+static void sendFrame(etl::imessage_bus &bus, const uint8_t *frame, GATAS::TrafficIngress ingress)
 {
     constexpr auto length = GATAS::MAX_MODE_S_MESSAGE_LENGTH;
     auto &pool = BaseModule::getGlobalPool();
@@ -75,7 +120,39 @@ static void sendDump1090Frame(etl::imessage_bus &bus, const uint8_t *frame)
         1'090'000'000,
         GATAS::ConspicuityProtocol::ADSB,
         INT8_MIN,
-        GATAS::TrafficIngress::Dump1090});
+        ingress});
+}
+
+static void sendDump1090Frame(etl::imessage_bus &bus, const uint8_t *frame)
+{
+    sendFrame(bus, frame, GATAS::TrafficIngress::Dump1090);
+}
+
+TEST_CASE("DF17 own altitude works without experimental Mode S or a position fix", "[ownship]")
+{
+    etl::message_bus<4> localBus;
+    MockConfig config{localBus};
+    config.ownIcao = 0x502cd1;
+    GATAS::OwnshipState state;
+    state.init(CoreUtils::sharedSpinLock());
+    ADSBDecoder decoder{localBus, config, state};
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(GATAS::PostConstruct::OK == decoder.postConstruct());
+    decoder.start();
+    Test observer{localBus};
+    const auto before = time_us_64();
+    uint8_t frame[14];
+    CoreUtils::hexStrToByteArray("8d502cd1589992ecbaf1a4140b65", frame);
+    sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
+    REQUIRE_FALSE(state.selectedPressureAltitude());
+    time_us_64_SET(before + 500'000);
+    sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
+    const auto result = state.selectedPressureAltitude();
+    REQUIRE(result);
+    REQUIRE(GATAS::PressureSource::OwnTransponder == result->method);
+    CHECK(Catch::Approx(29625 * FT_TO_M) == result->metres);
+    CHECK_FALSE(observer.received);
+    time_us_64_SET(before);
 }
 
 auto ownship = []()
@@ -258,6 +335,9 @@ TEST_CASE("Test heading and direction received aircraft", "[single-file]")
     sendDump1090Frame(bus, data);
     CoreUtils::hexStrToByteArray("8d502cd15899965802eb001f31d8", data);
     sendDump1090Frame(bus, data);
+    REQUIRE_FALSE(ownshipState.selectedPressureAltitude());
+    // A second nearby aircraft confirms the decoded GNSS-minus-baro offset.
+    ownshipState.updateAdsbAltitudeDifference(0x123456, -205, 0, 0, static_cast<uint32_t>(CoreUtils::monotonic() / 1'000'000));
     const auto selected = ownshipState.selectedPressureAltitude();
     REQUIRE(selected.has_value());
     REQUIRE(GATAS::PressureSource::ADSBDerived == selected->method);
@@ -362,6 +442,8 @@ TEST_CASE("TC19 velocity reports update available measurements independently")
 
 TEST_CASE("failed ADSB decoder can be deleted without leaving a registered module", "[lifecycle]")
 {
+    static constexpr etl::array<BaseModule::ModuleDefinition, 1> modules{{{ADSBDecoder::NAME, false}}};
+    BaseModule::registerModules(modules);
     BaseModule *module = new ADSBDecoder(bus, mockConfig, ownshipState);
     const auto previousMutex = xSemaphoreCreateMutexValue;
     xSemaphoreCreateMutexValue = nullptr;
@@ -373,7 +455,7 @@ TEST_CASE("failed ADSB decoder can be deleted without leaving a registered modul
     BaseModule::setModuleStatus(ADSBDecoder::NAME, result);
     delete module;
 
-    const auto &status = BaseModule::registeredModules().at(ADSBDecoder::NAME);
+    const auto &status = BaseModule::moduleStatus(0);
     REQUIRE(status.module == nullptr);
     REQUIRE(status.result == GATAS::PostConstruct::MUTEX_ERROR);
     // Failure must not leave a subscriber referring to the deleted decoder.

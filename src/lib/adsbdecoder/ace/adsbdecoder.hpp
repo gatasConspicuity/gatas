@@ -10,6 +10,7 @@
 
 #include "adsbdatacollector.hpp"
 #include "addresscache.hpp"
+#include "localqnh.hpp"
 
 #include "mode-s.hpp"
 
@@ -42,12 +43,40 @@ private:
     } statistics;
 
 
+    struct SettingReport
+    {
+        uint32_t observedSeconds = 0;
+        uint32_t count = 0;
+        uint16_t tenthsHpa = 0;
+    };
+
+    // Only the 1090 MHz Manchester input contributes to this snapshot.
+    struct ModeSStats
+    {
+        SettingReport targetState;
+        SettingReport commB;
+        uint32_t decodeUs = 0;
+        uint32_t maxDecodeUs = 0;
+        uint32_t df[32]{};
+        uint32_t shortFrames = 0;
+        uint32_t longFrames = 0;
+        uint32_t manchesterErrors = 0;
+        uint32_t truncated = 0;
+        uint32_t unsupported = 0;
+        uint32_t unverified = 0;
+        uint32_t valid17 = 0;
+        uint32_t invalid17 = 0;
+        uint32_t corrected17 = 0;
+        uint32_t zeroParity11 = 0;
+        uint8_t last11[7]{};
+        uint8_t last17[14]{};
+    } modeS;
+    ADSB::LocalQnh localQnh;
+
+    void modeSData(etl::string_stream &stream) const;
+
     AddressCache<MAX_ADDRESS_CACHE_SIZE, 15'000'000> ignoredAirplanes; // A quick cache to store all airplanes that we already know we should not track for up to 30 seconds
     AdsbDataCollector<MAX_PLANES_TRACKED, 5'000'000> adsbDataCollector;
-
-    // Whole-second timestamps need six ticks to guarantee at least five elapsed seconds.
-    static constexpr uint32_t ADSB_OFFSET_UPDATE_INTERVAL_SECONDS = 6;
-    uint32_t lastAdsbOffsetUpdateSeconds = 0;
 
     SemaphoreHandle_t mutex;
     uint32_t filterRadius=100'000;
@@ -59,8 +88,7 @@ public:
     static constexpr const etl::string_view NAME = "ADSBDecoder";
     ADSBDecoder(etl::imessage_bus &bus, const Configuration &config, GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME), mutex(nullptr), filterRadius(100000), ownshipState(ownshipState_)
     {
-        filterAbove = config.valueByPath(true, NAME, "filterAbove");
-        filterBelow = config.valueByPath(true, NAME, "filterBelow");
+        getConfiguration(config);
     }
 
     // Safe only after failed postConstruct(), before start().

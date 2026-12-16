@@ -92,6 +92,14 @@ void AbstractTransceiver::getData(etl::string_stream &stream, const etl::string_
     stream << ",\"txConfigureCompleted:k\":" << statistics.txConfigureCompleted;
     stream << ",\"txSendPacketCompleted:k\":" << statistics.txSendPacketCompleted;
     stream << ",\"txTimeout:k\":" << statistics.txTimeout;
+    if (radioVersion)
+    {
+        stream << ",\"revision\":\"" << (radioVersion >> 8) << "." << (radioVersion & 255) << "\"";
+        stream << ",\"rxDoneIrqs\":" << rxDoneIrqs.load();
+        stream << ",\"fifoOverruns\":" << fifoOverruns.load();
+        stream << ",\"partialFifo\":" << partialFifo.load();
+        stream << ",\"rearmFailures\":" << rearmFailures.load();
+    }
     stream << ",\"rxTimeout:k\":" << statistics.rxTimeout;
     stream << ",\"unexpectedTimeout:err\":" << statistics.unexpectedTimeout;
     stream << ",\"txRecovery:k\":" << statistics.txRecovery;
@@ -262,11 +270,16 @@ void AbstractTransceiver::radioTask(void *arg)
         configureRadio(parameters, RadioDirection::RX, 0);
         if (hasHalError())
         {
+            ++rearmFailures;
             return false;
         }
         listen();
         operation = Operation::RX;
         doListen = hasHalError();
+        if (doListen)
+        {
+            ++rearmFailures;
+        }
         return !doListen;
     };
 

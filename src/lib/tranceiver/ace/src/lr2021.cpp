@@ -48,6 +48,7 @@ bool Lr2021::initializeRadio()
     {
         return false;
     }
+    radioVersion = (version.major << 8) | version.minor;
     GATAS_INFO("LR2021 silicon version %u.%u", version.major, version.minor);
     if (standBy(Standby::RC) != RadioStatus::OK)
     {
@@ -163,6 +164,8 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
     {
         return;
     }
+    // A partial setup or failed readback must never hit the cached OOK path.
+    currentConfiguredModulation = GATAS::Modulation::NONE;
     if (!ook && previousOokTiming)
     {
         if (!check(lr20xx_regmem_write_regmem32_mask(this, OOK_TIMING_REGISTER, 0xFF, *previousOokTiming)) ||
@@ -326,6 +329,17 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         {
             return;
         }
+#ifdef GATAS_MODE_S
+        // The baseline already masks this byte. Verify it only at setup,
+        // never in the RX_DONE drain or while another protocol owns the radio.
+        uint32_t readback = 0;
+        if (!check(lr20xx_regmem_read_regmem32(this, OOK_TIMING_REGISTER, &readback, 1)) ||
+            static_cast<uint8_t>(readback) != 0x18)
+        {
+            halError = true;
+            return;
+        }
+#endif
         appliedOokGain = gain;
     }
     else
@@ -395,6 +409,7 @@ etl::optional<AbstractTransceiver::Irq> Lr2021::readIrq()
     discardPacket = (raw & (LR20XX_SYSTEM_IRQ_CRC_ERROR | LR20XX_SYSTEM_IRQ_LEN_ERROR | LR20XX_SYSTEM_IRQ_LORA_HEADER_ERROR)) != 0;
     if (raw & LR20XX_SYSTEM_IRQ_RX_DONE)
     {
+        ++rxDoneIrqs;
         events |= IRQ_RX_DONE;
     }
     if (raw & LR20XX_SYSTEM_IRQ_TX_DONE)
@@ -415,6 +430,7 @@ etl::optional<AbstractTransceiver::Irq> Lr2021::readIrq()
         }
         if (rxFlags & LR20XX_RADIO_FIFO_FLAG_OVERFLOW)
         {
+            ++fifoOverruns;
             // Overflow loses packet boundaries. Stop and clear through recovery.
             check(lr20xx_system_clear_irq_status(this, raw));
             halError = true;
@@ -512,6 +528,10 @@ void Lr2021::receivePacket(uint16_t length, int16_t rssi, etl::optional<uint16_t
     // Snapshot bounds work to at most one 256-byte FIFO per wake. A partial
     // following capture stays in the FIFO for its own RX_DONE. RSSI is the
     // latest packet's measurement when fixed-size captures have accumulated.
+    if (!packetCount && available % length != 0)
+    {
+        ++partialFifo;
+    }
     const uint16_t packets = packetCount ? 1 : available / length;
     const bool valid = !discardPacket && lastRadioParameters.config->validRxLength(length);
     for (uint16_t i = 0; i < packets; ++i)

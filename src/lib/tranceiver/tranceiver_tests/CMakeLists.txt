@@ -36,3 +36,5 @@ target_include_directories(tranceiver_test PRIVATE ../../mocks ../../core ../../
 target_compile_options(tranceiver_test PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/platform.hpp>")
 target_link_libraries(tranceiver_test PRIVATE Catch2WithMain etl)
 add_custom_command(TARGET tranceiver_test POST_BUILD COMMAND tranceiver_test)
+
+target_compile_definitions(tranceiver_test PRIVATE GATAS_MODE_S=1)

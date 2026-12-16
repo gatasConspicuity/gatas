@@ -16,7 +16,6 @@
 
 /* Vendor. */
 #include "etl/unordered_map.h"
-#include "etl/map.h"
 #include "etl/array.h"
 #include "etl/string.h"
 #include "etl/message_bus.h"
@@ -31,7 +30,9 @@ const char *postConstructToString(GATAS::PostConstruct reason);
 class Configuration;
 class BaseModule
 {
-    static constexpr uint8_t MAX_MODULES = 50;
+public:
+    static constexpr uint8_t MAX_MODULES = 40;
+private:
     // Mutex to be used during load/unloading and changes in interrupts
     inline static SemaphoreHandle_t baseMutex = nullptr;
     inline static GATAS::GlobalPoolConfiguration globalPool;
@@ -50,8 +51,13 @@ public:
     struct ModuleStatus
     {
         GATAS::PostConstruct result;
-        bool hwCheck;
         BaseModule *module;
+    };
+
+    struct ModuleDefinition
+    {
+        etl::string_view name;
+        bool hwCheck;
     };
 
 private:
@@ -68,8 +74,8 @@ private:
     };
     inline static etl::unordered_map<uint8_t, BaseModule::pinInterruptHandler, 8> pinInterruptHandlers;
 
-    using ModuleLoadMap = etl::map<const etl::string_view, ModuleStatus, MAX_MODULES /*, CharPtrComparator*/>;
-    inline static ModuleLoadMap moduleLoaderMap;
+    inline static etl::span<const ModuleDefinition> definitions;
+    inline static etl::array<ModuleStatus, MAX_MODULES> statuses{};
 
     etl::imessage_bus &bus;
     const etl::string_view moduleName;
@@ -79,7 +85,13 @@ public:
 
     virtual ~BaseModule()
     {
-        BaseModule::moduleLoaderMap[moduleName].module = nullptr;
+        for (auto &status : statuses)
+        {
+            if (status.module == this)
+            {
+                status = {};
+            }
+        }
     }
 
     /**
@@ -95,9 +107,35 @@ public:
 
     static BaseModule *moduleByName(const BaseModule &that, const etl::string_view requesting);
 
-    static void registerModule(const etl::string_view name, bool hwCheck)
+    // The table must have static storage. Only the matching statuses change at runtime.
+    template <size_t N>
+    static void registerModules(const etl::array<ModuleDefinition, N> &table)
     {
-        moduleLoaderMap[name] = {GATAS::PostConstruct::NA, hwCheck, nullptr};
+        static_assert(N <= MAX_MODULES, "Module table exceeds the registry capacity");
+        definitions = {table.data(), N};
+        statuses.fill({});
+    }
+
+    static etl::span<const ModuleDefinition> registeredModules()
+    {
+        return definitions;
+    }
+
+    static const ModuleStatus &moduleStatus(size_t index)
+    {
+        return statuses[index];
+    }
+
+    static size_t moduleIndex(etl::string_view name)
+    {
+        for (size_t i = 0; i < definitions.size(); ++i)
+        {
+            if (definitions[i].name == name)
+            {
+                return i;
+            }
+        }
+        return definitions.size();
     }
 
     static SemaphoreGuard<> lockSharedMutex(uint32_t waitMs = portMAX_DELAY)
@@ -110,24 +148,23 @@ public:
         return globalPool;
     }
 
-    /**
-     * Set the final evaluation of the module. b
-     */
-    static void setModuleStatus(const etl::string_view name, BaseModule *base)
+    static void setModuleStatus(etl::string_view name, BaseModule *base)
     {
-        moduleLoaderMap[name].result = GATAS::PostConstruct::OK;
-        moduleLoaderMap[name].module = base;
-    }
-    static void setModuleStatus(const etl::string_view name, GATAS::PostConstruct result)
-    {
-        GATAS_ASSERT(result != GATAS::PostConstruct::OK, "setModuleStatus(const etl::string_view name, BaseModule *base) to set OK status!");
-        moduleLoaderMap[name].result = result;
-        moduleLoaderMap[name].module = nullptr;
+        const auto i = moduleIndex(name);
+        if (i < definitions.size())
+        {
+            statuses[i] = {GATAS::PostConstruct::OK, base};
+        }
     }
 
-    static const ModuleLoadMap &registeredModules()
+    static void setModuleStatus(etl::string_view name, GATAS::PostConstruct result)
     {
-        return moduleLoaderMap;
+        GATAS_ASSERT(result != GATAS::PostConstruct::OK, "Successful modules require an instance");
+        const auto i = moduleIndex(name);
+        if (i < definitions.size())
+        {
+            statuses[i] = {result, nullptr};
+        }
     }
 
     // Called after construction but before running

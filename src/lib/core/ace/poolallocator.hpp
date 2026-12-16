@@ -204,6 +204,13 @@ public:
         return realloc_impl<0>(ptr, newSize);
     }
 
+    template <size_t I>
+    size_t blocksUsed() const
+    {
+        SemaphoreGuard lock(portMAX_DELAY, mutex);
+        return etl::get<I>(pools).pool.size();
+    }
+
     // Test helper
     template <size_t I>
     bool owns_pool(const void *ptr) const
