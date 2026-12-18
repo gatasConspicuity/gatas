@@ -47,13 +47,13 @@ TEST_CASE("AircraftTracker diagnostics contain one comma-separated row per aircr
     MockConfig config{bus};
     GATAS::OwnshipState ownshipState;
     ownshipState.init(CoreUtils::sharedSpinLock());
+    time_us_Value = 1'000'000;
     auto ownship = makeOwnship();
     ownship.ellipseHeight = 1047;
+    ownship.timestamp = CoreUtils::timeUs32();
     ownshipState.location.store(ownship);
     AircraftTracker tracker{bus, config, ownshipState};
     tracker.trackedAircraftMutex = xSemaphoreCreateMutex();
-    time_us_Value = 0;
-
     auto diagnostics = [&]()
     {
         etl::string<4096> output;
@@ -95,45 +95,32 @@ TEST_CASE("AircraftTracker diagnostics contain one comma-separated row per aircr
 
     // FLARM has no reported pressure: resolve the +100 m height difference
     // against the ownship pressure reference, just as the GDL90 output does.
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
-                                         {1013.25f, GATAS::PressureSource::PressureSensor});
+    ownshipState.setBarometricPressure(                                         {1013.25f, GATAS::PressureSource::SensorInternal});
     const auto withPressure = diagnostics();
     REQUIRE(withPressure.find("\"ownshipPressureSource\":\"Sensor\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"000012,Flarm,1500,100\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"123ABC,ADSB,42,-100\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"ABC123,OGN,0,0\"") != etl::string<4096>::npos);
 
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
-                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::PressureSensor});
+    ownshipState.setBarometricPressure(                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::SensorInternal});
     const auto noPressure = diagnostics();
     REQUIRE(noPressure.find("\"000012,Flarm,1500,\"") != etl::string<4096>::npos);
     REQUIRE(noPressure.find("\"ownshipPressureSource\":\"None\"") != etl::string<4096>::npos);
 
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
-                                         {1013.25f, GATAS::PressureSource::Calculated});
+    ownshipState.setBarometricPressure(                                         {1013.25f, GATAS::PressureSource::CalculatedExternal});
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Server\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
-                                         {1013.25f, GATAS::PressureSource::PressureSensor});
+    ownshipState.setBarometricPressure(                                         {1013.25f, GATAS::PressureSource::SensorExternal});
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Mobile\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
-                                         {1013.25f, GATAS::PressureSource::PressureSensor});
+    ownshipState.setBarometricPressure(                                         {1013.25f, GATAS::PressureSource::SensorInternal});
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Sensor\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
-                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::PressureSensor});
+    ownshipState.setBarometricPressure(                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::SensorExternal});
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Mobile\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
-                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::PressureSensor});
+    ownshipState.setBarometricPressure(                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::SensorInternal});
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Server\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
-                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::Calculated});
+    ownshipState.setBarometricPressure(                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::CalculatedExternal});
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"None\"") != etl::string<4096>::npos);
-    ownshipState.selectTransponder(0x502cd1);
-    const auto before = time_us_64();
-    ownshipState.reportTransponderAltitude(0x502cd1, 2000, false);
-    time_us_64_SET(before + 250'000);
-    ownshipState.reportTransponderAltitude(0x502cd1, 2000, false);
-    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Own transponder\"") != etl::string<4096>::npos);
-    time_us_64_SET(before);
+    ownshipState.setPressureOffset(25.0f, GATAS::PressureSource::ADSBDerived);
+    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"ADS-B derived\"") != etl::string<4096>::npos);
 }
 
 TEST_CASE("TrackerData filters expired output before maintenance including clock wrap", "[expiry]")
@@ -577,14 +564,14 @@ TEST_CASE("TrackerData Insert many and re-calculate adaptiveRadius ", "[single-f
         // Check radious decreased
         REQUIRE(trackedAircraft.radius() < radius);
 
-        SECTION("Keep calling to max radius size should increase to ADAPTIVE_RADIUS_MAX")
+        SECTION("Keep calling to max radius size should increase to GATAS::ADAPTIVE_RADIUS_MAX")
         {
             time_us_Value = 12'000'000;
             for (i = 0; i < 100; i++)
             {
                 trackedAircraft.maintenance();
             }
-            REQUIRE(trackedAircraft.radius() == trackedAircraft.ADAPTIVE_RADIUS_MAX);
+            REQUIRE(trackedAircraft.radius() == GATAS::ADAPTIVE_RADIUS_MAX);
         }
     }
 }

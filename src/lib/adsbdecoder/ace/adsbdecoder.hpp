@@ -10,7 +10,6 @@
 
 #include "adsbdatacollector.hpp"
 #include "addresscache.hpp"
-#include "localqnh.hpp"
 
 #include "mode-s.hpp"
 
@@ -45,7 +44,6 @@ private:
 
     struct SettingReport
     {
-        uint32_t observedSeconds = 0;
         uint32_t count = 0;
         uint16_t tenthsHpa = 0;
     };
@@ -71,7 +69,22 @@ private:
         uint8_t last11[7]{};
         uint8_t last17[14]{};
     } modeS;
-    ADSB::LocalQnh localQnh;
+    struct NearbyAircraft
+    {
+        uint32_t icao;
+        uint32_t distanceSquared;
+        uint16_t qnhTenths;
+        bool hasOffset;
+        bool positioned;
+    };
+    NearbyAircraft nearby[6]{};
+    uint32_t ownIcao = 0;
+
+    void updateNearby(uint32_t address, uint32_t horizontal, int64_t vertical,
+                      etl::optional<int16_t> difference, bool newDifference);
+    void updateOffset(uint32_t address, etl::optional<int16_t> difference);
+    void updateSetting(uint32_t address, uint16_t tenths);
+    void ownAltitude(int32_t feet);
 
     void modeSData(etl::string_stream &stream) const;
 
@@ -118,7 +131,6 @@ private:
     void on_receive(const GATAS::AdapativeRadiusMsg &msg);
 
     void on_receive(const GATAS::RadioRxMsg &msg);
-
     void on_receive(const GATAS::RadioRxManchesterMsg &msg);
 
     void processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors = {});

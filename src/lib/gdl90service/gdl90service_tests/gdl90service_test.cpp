@@ -74,8 +74,7 @@ namespace
     void setPressureAltitude(GATAS::OwnshipState &state, float altitudeMetres)
     {
         const float pressureHpa = 1013.25f * powf(1.0f - altitudeMetres / 44330.0f, 1.0f / 0.190295f);
-        state.updateBarometricPressure(GATAS::BarometricSource::External,
-                                      {pressureHpa, GATAS::PressureSource::Calculated});
+        state.setBarometricPressure(                                      {pressureHpa, GATAS::PressureSource::CalculatedExternal});
     }
 }
 
@@ -188,9 +187,8 @@ TEST_CASE("ownship position", "[single-file]")
     };
 
     state.location.store(thisIsUs);
-    state.updateBarometricPressure(GATAS::BarometricSource::External,
-        {1013.25f * powf(1.0f - static_cast<float>(thisIsUs.heightMsl()) / 44330.0f, 1.0f / 0.190295f),
-         GATAS::PressureSource::Calculated});
+    state.setBarometricPressure(        {1013.25f * powf(1.0f - static_cast<float>(thisIsUs.heightMsl()) / 44330.0f, 1.0f / 0.190295f),
+         GATAS::PressureSource::CalculatedExternal});
     GATAS::OwnshipPositionMsg msg{};
 
     gdl90Service.on_receive(msg);

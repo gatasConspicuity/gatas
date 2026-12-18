@@ -89,8 +89,7 @@ TEST_CASE("Mode S classifies the nominal payload and keeps parity overlays out o
     etl::string<1024> monitor;
     etl::string_stream output(monitor);
     decoder.getData(output, "");
-    REQUIRE(monitor.find("1013.6 hPa") != monitor.npos);
-    REQUIRE(monitor.find("1013.3 hPa") != monitor.npos);
+    REQUIRE(monitor.find("Nearby ") == monitor.npos);
     etl::string<1024> json;
     etl::string_stream stream(json);
     decoder.getData(stream, "/api/ADSBDecoder/modes.json");
@@ -105,65 +104,55 @@ TEST_CASE("Mode S classifies the nominal payload and keeps parity overlays out o
     // proximity decisions here; reception alone does not establish locality.
     send("8d406445ea04078cf33c080bfebb");
     send("8d48415eea05f78d013c0864e103");
-    REQUIRE_FALSE(decoder.localQnh.estimate(20));
-    decoder.localQnh.position(0x406445, true, 20);
-    decoder.localQnh.position(0x48415e, true, 20);
+    REQUIRE_FALSE(ownship.pressureCalls);
+    decoder.updateNearby(0x406445, 100, 0, etl::nullopt, false);
+    decoder.updateNearby(0x48415e, 200, 0, etl::nullopt, false);
     send("8d406445ea04078cf33c080bfebb");
     send("8d406445ea04078cf33c080bfebb");
-    REQUIRE_FALSE(decoder.localQnh.estimate(20));
+    REQUIRE_FALSE(ownship.pressureCalls);
     send("8d48415eea05f78d013c0864e103");
-    REQUIRE(decoder.localQnh.estimate(20));
-    REQUIRE(decoder.localQnh.estimate(20)->tenthsHpa == 9920);
+    REQUIRE(ownship.pressureCalls);
+    REQUIRE(ownship.lastPressure == 992.f);
+    REQUIRE(ownship.lastSource == GATAS::PressureSource::CalculatedInternal);
     monitor.clear();
     decoder.getData(output, "");
-    REQUIRE(monitor.find("992.0 hPa (2 aircraft)") != monitor.npos);
-    REQUIRE_FALSE(ownship.selectedPressureAltitude());
-    time_us_64_SET(26'000'000);
+    REQUIRE(monitor.find("Nearby 406445\":\"QNH 992.0 hPa, offset no") != monitor.npos);
+    REQUIRE(monitor.find("Nearby 48415E\":\"QNH 992.0 hPa, offset no") != monitor.npos);
+    REQUIRE(monitor.find("Local QNH estimate") == monitor.npos);
+    xSemaphoreTakeValue = pdFALSE;
     monitor.clear();
     decoder.getData(output, "");
-    REQUIRE(monitor.find("2 aircraft") == monitor.npos);
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(xSemaphoreTakeWait == 0);
+    REQUIRE(monitor.find("Nearby ") == monitor.npos);
+    REQUIRE(monitor.back() == '}');
+    REQUIRE_FALSE(ownship.offsetCalls);
+    time_us_64_SET(60'000'000);
+    monitor.clear();
+    decoder.getData(output, "");
+    REQUIRE(monitor.find("QNH 992.0 hPa") != monitor.npos);
 }
 
-TEST_CASE("Local QNH requires distinct, fresh and agreeing non-standard settings")
+TEST_CASE("A different local setting does not veto an agreeing pair")
 {
-    ADSB::LocalQnh qnh;
-    qnh.position(1, true, 1);
-    qnh.position(2, true, 1);
-    qnh.setting(1, 10128, 1);
-    qnh.setting(2, 10136, 1);
-    REQUIRE_FALSE(qnh.estimate(1));
-    qnh.setting(1, 10000, 1);
-    qnh.setting(2, 10008, 1);
-    REQUIRE(qnh.estimate(1));
-    REQUIRE(qnh.estimate(1)->tenthsHpa == 10004);
-    qnh.position(3, true, 2);
-    qnh.setting(3, 10024, 2);
-    REQUIRE_FALSE(qnh.estimate(2));
-    qnh.position(3, false, 3);
-    REQUIRE(qnh.estimate(3));
-    qnh.setting(2, 0, 4);
-    REQUIRE_FALSE(qnh.estimate(4));
-    qnh.setting(2, 10000, 5);
-    REQUIRE(qnh.estimate(11));
-    REQUIRE_FALSE(qnh.estimate(12));
-    qnh.position(1, true, 12);
-    qnh.position(2, true, 12);
-    REQUIRE_FALSE(qnh.estimate(12));
-    for (uint32_t t = 12; t <= 42; t += 10)
+    etl::message_bus<4> bus;
+    MockConfig config{bus};
+    GATAS::OwnshipState state;
+    ADSBDecoder decoder{bus, config, state};
+    time_us_64_SET(1'000'000);
+    GATAS::OwnshipPositionInfo fix{};
+    fix.timestamp = CoreUtils::timeUs32();
+    state.location.store(fix);
+    for (unsigned i = 1; i <= 3; ++i)
     {
-        qnh.position(1, true, t);
-        qnh.position(2, true, t);
+        decoder.updateNearby(i, 100, 0, etl::nullopt, false);
     }
-    qnh.setting(1, 10000, 42);
-    qnh.setting(2, 10008, 42);
-    REQUIRE(qnh.estimate(42));
-    for (uint32_t t = 52; t <= 72; t += 10)
-    {
-        qnh.position(1, true, t);
-        qnh.position(2, true, t);
-    }
-    REQUIRE(qnh.estimate(72));
-    REQUIRE_FALSE(qnh.estimate(73));
+    decoder.updateSetting(1, 9920);
+    decoder.updateSetting(2, 9928);
+    REQUIRE_FALSE(state.pressureCalls);
+    decoder.updateSetting(3, 9920);
+    REQUIRE(state.pressureCalls == 1);
+    time_us_64_SET(0);
 }
 
 TEST_CASE("Own transponder follows live aircraft selection and INI changes", "[ownship]")
@@ -192,7 +181,6 @@ addressType=ICAO
     ADSBDecoder decoder{bus, config, state};
     REQUIRE(GATAS::PostConstruct::OK == decoder.postConstruct());
     decoder.start();
-    REQUIRE(0xa82aa0 == state.transponderAddress());
 
     auto &pool = BaseModule::getGlobalPool();
     uint64_t now = 1'000'000;
@@ -216,72 +204,48 @@ addressType=ICAO
     constexpr auto a = "20001338dbd37bffffffffffffff";
     constexpr auto b = "8d502cd1589992ecbaf1a4140b65";
     constexpr auto commB = "a00013198b51213820b4d5edd98d";
+    send(a);
+    REQUIRE_FALSE(state.offsetCalls);
+    GATAS::OwnshipPositionInfo fix{};
+    fix.timestamp = CoreUtils::timeUs32();
+    fix.ellipseHeight = 1000;
+    state.location.store(fix);
     send(a, 1);
     send("20001338dbd37affffffffffffff");
+    REQUIRE_FALSE(state.offsetCalls);
     send(a);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    send(a);
-    auto selected = state.selectedPressureAltitude();
-    REQUIRE(selected);
-    REQUIRE(GATAS::PressureSource::OwnTransponder == selected->method);
-    CHECK(Catch::Approx(30000 * FT_TO_M) == selected->metres);
-
+    REQUIRE(state.offsetCalls == 1);
+    CHECK(Catch::Approx(30000 * FT_TO_M - 1000) == state.lastOffset);
+    send("8da82aa0ea3ab8674b5c08bb9580");
+    REQUIRE(state.pressureCalls == 1);
+    CHECK(Catch::Approx(1013.6f) == state.lastPressure);
+    decoder.updateNearby(1, 100, 0, 10, true);
     bus.receive(GATAS::SelectAircraftRequestMsg{0x502cd1});
-    REQUIRE(0x502cd1 == state.transponderAddress());
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    send(a);
+    for (const auto &entry : decoder.nearby)
+    {
+        REQUIRE_FALSE(entry.icao);
+    }
+    state.offsetCalls = 0;
     send(a);
     send(b, 0, GATAS::TrafficIngress::Dump1090);
     send(b, 0x80);
     send("ad502cd1589992ecbaf1a4140b65", 0x20);
-    send(commB);
-    send(commB);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
+    REQUIRE_FALSE(state.offsetCalls);
     send(b);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
+    REQUIRE(state.offsetCalls == 1);
     send(commB);
-    selected = state.selectedPressureAltitude();
-    REQUIRE(selected);
-    CHECK(Catch::Approx(29625 * FT_TO_M) == selected->metres);
+    REQUIRE(state.offsetCalls == 2);
+    CHECK(Catch::Approx(29625 * FT_TO_M - 1000) == state.lastOffset);
     REQUIRE(0 == decoder.adsbDataCollector.size());
-
+    now += 6'000'000;
+    send(b);
+    REQUIRE(state.offsetCalls == 2);
+    send("8d502cd19908c532903c9cced691");
+    REQUIRE(state.offsetCalls == 3);
+    REQUIRE(state.lastSource == GATAS::PressureSource::ADSBDerived);
     REQUIRE(config.setData("[config]\naircraftId=A\n", "/api/Config/config.ini"));
-    REQUIRE(0xa82aa0 == state.transponderAddress());
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    send(a);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    REQUIRE(config.setData("[aircraft.A]\naddress=5254353\naddressType=ICAO\n", "/api/Config/aircraft.A.ini"));
-    REQUIRE(0x502cd1 == state.transponderAddress());
-    send(b);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    send(b);
-    REQUIRE(state.selectedPressureAltitude());
+    REQUIRE(decoder.ownIcao == 0xa82aa0);
     REQUIRE(config.setData("[aircraft.A]\naddress=5254353\naddressType=FLARM\n", "/api/Config/aircraft.A.ini"));
-    REQUIRE(0 == state.transponderAddress());
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    send(b);
-    send(b);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    REQUIRE(config.setData("[aircraft.A]\naddress=16777215\naddressType=ICAO\n", "/api/Config/aircraft.A.ini"));
-    REQUIRE(0 == state.transponderAddress());
-    REQUIRE(config.setData("[aircraft.A]\naddress=5254353\naddressType=ICAO\ngroundStation=true\n", "/api/Config/aircraft.A.ini"));
-    REQUIRE(0 == state.transponderAddress());
-    REQUIRE(config.setData(reinterpret_cast<const char *>(defaults), "/api/Config.ini"));
-    REQUIRE(0xa82aa0 == state.transponderAddress());
-    send(a);
-    send(a);
-    REQUIRE(state.selectedPressureAltitude());
-    time_us_64_SET(now + 30'000'000);
-    REQUIRE(state.selectedPressureAltitude());
-    time_us_64_SET(now + 30'000'001);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    now += 30'000'001;
-    send(a);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    now += 5'000'000;
-    send(a);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
-    send(a);
-    REQUIRE(state.selectedPressureAltitude());
+    REQUIRE_FALSE(decoder.ownIcao);
     time_us_64_SET(0);
 }

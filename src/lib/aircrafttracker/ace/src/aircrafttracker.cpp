@@ -84,31 +84,17 @@ void AircraftTracker::getData(etl::string_stream &stream, const etl::string_view
     stream << ",\"positionsProcessed:k\":" << statistics.positionsProcessed;
     stream << ",\"adaptiveRadius:m\":" << trackedAircraft.radius();
     const char *pressureSource = "None";
-    if (const auto selected = ownshipState.selectedPressureAltitude())
+    const auto selected = ownshipState.bestPressureOffset();
+    if (selected)
     {
-        if (selected->method == GATAS::PressureSource::PressureSensor)
-        {
-            pressureSource = selected->origin == GATAS::BarometricSource::Internal ? "Sensor" : "Mobile";
-        }
-        else if (selected->method == GATAS::PressureSource::OwnTransponder)
-        {
-            pressureSource = "Own transponder";
-        }
-        else if (selected->method == GATAS::PressureSource::ADSBDerived)
-        {
-            pressureSource = "ADS-B derived";
-        }
-        else if (selected->origin == GATAS::BarometricSource::External &&
-                 selected->method == GATAS::PressureSource::Calculated)
-        {
-            pressureSource = "Server";
-        }
-        else
-        {
-            pressureSource = "Unknown";
-        }
+        // AGENT fill in, enum should have a string option from elt
     }
-    stream << ",\"ownshipPressureSource\":\"" << pressureSource << "\"";
+    stream << ",\"ownshipPressureSource\":\"" << pressureSource;
+    if (selected && selected->estimatedFromOffset && selected->source != GATAS::PressureSource::ADSBDerived)
+    {
+        stream << " (offset)";
+    }
+    stream << "\"";
     stream << ",\"aircraft:aoa\":[";
     bool first = true;
     trackedAircraft.forEachPosition([&](const GATAS::AircraftPositionInfo &aircraft)

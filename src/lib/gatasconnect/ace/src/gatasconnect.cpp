@@ -236,8 +236,11 @@ void GatasConnect::sendOwnshipPosition()
         return;
     }
 
+
+    auto altitude = ownshipState.sensorPressureAltitude();
+    // AGENT check how to handle invalid data, IDIALLY we would like to have invalid directly from sensorPressureAltitude
     const size_t written = BinaryMessages::serializeOwnshipPositionV3(
-        cobsPayload, ownshipFrameSize, ownshipSnap, ownshipState.sensorPressureAltitude());
+        cobsPayload, ownshipFrameSize, ownshipSnap, altitude.meters);
     if (written == 0)
     {
         GATAS_WARN("GatasConnect: failed to encode ownship request payload");

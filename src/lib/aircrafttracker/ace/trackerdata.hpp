@@ -28,7 +28,6 @@ private:
     static constexpr uint8_t ADAPTIVE_RADIUS_PERCENTAGE_KEEP = 90;
     static constexpr uint32_t HEARTBEAT_TIME = 1'000'000;
     static constexpr uint32_t ADAPTIVE_RADIUS_INCREASE = 1'000;
-    static constexpr uint32_t ADAPTIVE_RADIUS_MAX = 100'000;
     static constexpr int32_t SLICE_SIZE_MS = 1'000 / TIMESLICES;
     static constexpr int32_t MAX_POSITION_INTERPOLATIONS_USEC = 10'000'000;
     static constexpr int32_t TIME_SEND_HYSTERESIS = 100'000;
@@ -126,7 +125,7 @@ private:
     {
         if (trackedAircraft.size() < (SIZE * ADAPTIVE_RADIUS_PERCENTAGE_INCREASE) / 100)
         {
-            adaptiveRadius = etl::min(adaptiveRadius + ADAPTIVE_RADIUS_INCREASE, ADAPTIVE_RADIUS_MAX);
+            adaptiveRadius = etl::min(adaptiveRadius + ADAPTIVE_RADIUS_INCREASE, GATAS::ADAPTIVE_RADIUS_MAX);
         }
     }
 

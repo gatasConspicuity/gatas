@@ -90,7 +90,7 @@ public:
                 if (pressure)
                 {
                     // Store missing values too, so consumers can invalidate a previous sample.
-                    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External, pressure.value());
+                    ownshipState.setBarometricPressure(pressure.value(), GATAS::BarometricSource::External);
                     bus.receive(GATAS::BarometricPressureMsg{});
                 }
                 continue;

@@ -420,15 +420,13 @@ public:
     // Absolute pressure altitude in metres at 1013.25 hPa. Never upload calculated pressure.
     static void serializeOwnshipPositionV3(etl::bit_stream_writer &writer,
                                           const GATAS::OwnshipPositionInfo &ownship,
-                                          etl::optional<GATAS::SelectedPressureAltitude> pressureAltitude)
+                                          etl::optional<float> pressureAltitude)
     {
         serializeOwnshipPosition(writer, ownship, DataType::AIRCRAFT_POSITION_REQUEST_V3);
         int16_t altitude = INT16_MIN;
-        if (pressureAltitude && pressureAltitude->method == GATAS::PressureSource::PressureSensor &&
-            std::isfinite(pressureAltitude->metres) &&
-            pressureAltitude->metres >= -32767.0f && pressureAltitude->metres <= 32767.0f)
+        if (pressureAltitude && *pressureAltitude > INT16_MIN && *pressureAltitude <= INT16_MAX)
         {
-            altitude = static_cast<int16_t>(std::round(pressureAltitude->metres));
+            altitude = static_cast<int16_t>(*pressureAltitude);
         }
         writer.write_unchecked(altitude, 16U);
         writer.write_unchecked(3U, 8U);
@@ -436,7 +434,7 @@ public:
 
     static size_t serializeOwnshipPositionV3(uint8_t *out, size_t outSize,
                                             const GATAS::OwnshipPositionInfo &ownship,
-                                            etl::optional<GATAS::SelectedPressureAltitude> pressureAltitude)
+                                            etl::optional<float> pressureAltitude)
     {
         const size_t rawSize = serializeOwnshipPositionSizeV3().items(1);
         if (outSize < serializeOwnshipPositionFramedSizeV3() || rawSize > MAX_COBS_FRAME_SIZE)

@@ -73,21 +73,28 @@ void ADSBDecoder::getConfiguration(const Configuration &config)
     const auto aircraft = config.gaTasConfig().conspicuity;
     const auto address = aircraft.addressType == GATAS::AddressType::ICAO && !aircraft.groundStation &&
                          aircraft.icaoAddress < 0xffffff ? aircraft.icaoAddress : 0U;
-    if (address != ownshipState.transponderAddress())
+    if (address != ownIcao)
     {
-        ownshipState.selectTransponder(address);
-        SpinlockGuard guard(CoreUtils::sharedSpinLock());
-        localQnh = {};
+        ownIcao = address;
+        for (auto &entry : nearby)
+        {
+            entry = {};
+        }
     }
     filterAbove = config.valueByPath(true, NAME, "filterAbove");
     filterBelow = config.valueByPath(true, NAME, "filterBelow");
 }
 
+
+
 void ADSBDecoder::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
     if (msg.moduleName == Configuration::NAME || msg.moduleName == ADSBDecoder::NAME)
     {
-        getConfiguration(msg.config);
+        if (auto guard = SemaphoreGuard(100, mutex))
+        {
+            getConfiguration(msg.config);
+        }
     }
 }
 
@@ -109,6 +116,141 @@ void ADSBDecoder::on_receive(const GATAS::RadioRxManchesterMsg &msg)
     SpinlockGuard guard(CoreUtils::sharedSpinLock());
     modeS.decodeUs += elapsed;
     modeS.maxDecodeUs = etl::max(modeS.maxDecodeUs, elapsed);
+}
+
+void ADSBDecoder::ownAltitude(int32_t feet)
+{
+    const auto fix = ownshipState.location.load();
+    if (feet != MODE_S_INVALID_ALTITUDE && freshOwnship(fix.timestamp))
+    {
+        ownshipState.setPressureOffset(feet * FT_TO_M - fix.ellipseHeight, GATAS::PressureSource::ADSBDerived);
+    }
+}
+
+void ADSBDecoder::updateSetting(uint32_t address, uint16_t tenths)
+{
+    if (!address || address >= 0xffffff)
+    {
+        return;
+    }
+    if (tenths < 9000 || tenths > 11000)
+    {
+        tenths = 0;
+    }
+    if (address != ownIcao)
+    {
+        if (!freshOwnship(ownshipState.location.load().timestamp))
+        {
+            return;
+        }
+        // Exclude the two bins bordering standard pressure.
+        if (tenths == 10128 || tenths == 10136)
+        {
+            tenths = 0;
+        }
+        bool local = false;
+        bool match = false;
+        for (auto &entry : nearby)
+        {
+            if (entry.icao == address)
+            {
+                entry.qnhTenths = tenths;
+                local = true;
+            }
+            else if (entry.qnhTenths == tenths)
+            {
+                match = true;
+            }
+        }
+        if (!local || !match)
+        {
+            return;
+        }
+    }
+    if (tenths)
+    {
+        ownshipState.updateBarometricPressure(tenths * 0.1f, GATAS::PressureSource::ADSBOwnship);
+    }
+}
+
+void ADSBDecoder::updateNearby(uint32_t address, uint32_t horizontal, int64_t vertical,
+                               etl::optional<int16_t> difference, bool newDifference)
+{
+    if (!address || address >= 0xffffff || address == ownIcao)
+    {
+        return;
+    }
+    auto *slot = &nearby[0];
+    for (auto &entry : nearby)
+    {
+        if (entry.icao == address)
+        {
+            slot = &entry;
+            break;
+        }
+        if (!entry.icao || (slot->icao && entry.distanceSquared > slot->distanceSquared))
+        {
+            slot = &entry;
+        }
+    }
+    // Integer metres, 3000 ft = 914.4 m.
+    if (horizontal > 10'000 || vertical < -914 || vertical > 914)
+    {
+        if (slot->icao == address)
+        {
+            *slot = {};
+        }
+        return;
+    }
+    const auto dz = static_cast<uint32_t>(vertical < 0 ? -vertical : vertical);
+    const auto score = horizontal * horizontal + dz * dz;
+    if (slot->icao != address)
+    {
+        if (slot->icao && slot->distanceSquared <= score)
+        {
+            return;
+        }
+        *slot = {};
+        slot->icao = address;
+        newDifference = true;
+    }
+    slot->positioned = true;
+    slot->distanceSquared = score;
+    if (!difference)
+    {
+        slot->hasOffset = false;
+    }
+    if (newDifference && difference)
+    {
+        updateOffset(address, difference);
+    }
+}
+
+void ADSBDecoder::updateOffset(uint32_t address, etl::optional<int16_t> difference)
+{
+    if (!address)
+    {
+        return;
+    }
+    uint32_t score = UINT32_MAX;
+    uint32_t best = UINT32_MAX;
+    for (auto &entry : nearby)
+    {
+        if (entry.icao == address)
+        {
+            entry.hasOffset = difference.has_value();
+            score = entry.distanceSquared;
+        }
+        else if (entry.hasOffset)
+        {
+            best = etl::min(best, entry.distanceSquared);
+        }
+    }
+    if (!difference || score == UINT32_MAX || score > best)
+    {
+        return;
+    }
+    ownshipState.setPressureOffset(-*difference, GATAS::PressureSource::ADSBDerived);
 }
 
 void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors)
@@ -155,14 +297,14 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
         // configured ICAO and AC13 feet with Q=1 (the supported libmodes form).
         if (!damaged && !truncated && (df == 4 || df == 20) && (data[3] & 0x50) == 0x10)
         {
-            const auto own = ownshipState.transponderAddress();
+            const auto own = ownIcao;
             if (own && ADSB::packetSyndrome({data, bytes}) == own)
             {
                 mode_s_msg reply{};
                 reply.msgtype = df;
                 std::memcpy(reply.msg, data, bytes);
                 mode_s_decode_phase2(&state, &reply);
-                ownshipState.reportTransponderAltitude(own, reply.altitude, df == 20);
+                ownAltitude(reply.altitude);
             }
         }
         const auto setting = !damaged && !truncated && (df == 20 || df == 21)
@@ -206,7 +348,7 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
             }
             if (setting)
             {
-                modeS.commB = {CoreUtils::timeS32(), modeS.commB.count + 1, *setting};
+                modeS.commB = {modeS.commB.count + 1, *setting};
             }
             if (clean11)
             {
@@ -237,33 +379,26 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
     // Correct returns zero only for an unchanged CRC-valid frame.
     // Recheck repairs and all frames that skipped or failed correction.
     mode_s_decode_phase1(&state, &mm, data, repair != 0);
-    const bool own = mm.crcok && mm.aa && mm.aa == ownshipState.transponderAddress();
+    const bool clean = mm.crcok && repair <= 0 && etl::all_of(errors.begin(), errors.end(),
+        [](uint8_t mask) { return mask == 0; });
+    const bool tc29 = mm.crcok && data[4] >> 1 == ((29 << 2) | 1);
+    uint16_t setting = 0;
+    if (tc29 && clean)
+    {
+        const uint16_t raw = ((data[6] & 15) << 5) | (data[7] >> 3);
+        setting = raw ? 8000 + (raw - 1) * 8 : 0;
+    }
     if (radio)
     {
         SpinlockGuard guard(CoreUtils::sharedSpinLock());
         if (mm.crcok)
         {
+            if (classifyModeS && setting)
+            {
+                modeS.targetState = {modeS.targetState.count + 1, setting};
+            }
             ++modeS.valid17;
             modeS.corrected17 += repair > 0;
-            // DF17 target state and status v2, TC29 subtype 1. ME bits
-            // 21..29 use 0.8 hPa steps with zero reserved for unavailable.
-            if (!own && classifyModeS && data[4] >> 1 == ((29 << 2) | 1))
-            {
-                const uint16_t raw = ((data[6] & 15) << 5) | (data[7] >> 3);
-                const uint16_t setting = raw ? 8000 + (raw - 1) * 8 : 0;
-                const auto now = CoreUtils::timeS32();
-                if (setting)
-                {
-                    modeS.targetState = {now, modeS.targetState.count + 1, setting};
-                }
-                // A failed Manchester pair or repaired frame cannot vote.
-                const bool clean = repair == 0 && etl::all_of(errors.begin(), errors.end(),
-                    [](uint8_t mask)
-                    {
-                        return mask == 0;
-                    });
-                localQnh.setting(mm.aa, clean ? setting : 0, now);
-            }
             if (repair <= 0)
             {
                 std::memcpy(modeS.last17, data, 14);
@@ -280,26 +415,30 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
         return;
     }
 
-    if (own)
-    {
-        // A position fix is unnecessary. Never use geometric altitude or
-        // feed ownship back into the nearby-aircraft pressure estimates.
-        const auto tc = data[4] >> 3;
-        if (radio && repair == 0 && tc >= 9 && tc <= 18 &&
-            etl::all_of(errors.begin(), errors.end(), [](uint8_t mask) { return mask == 0; }))
-        {
-            mode_s_decode_phase2(&state, &mm);
-            if (mm.altitude != MODE_S_INVALID_ALTITUDE)
-            {
-                ownshipState.reportTransponderAltitude(mm.aa, mm.altitude, false);
-            }
-        }
-        return;
-    }
-
     if (auto guard = SemaphoreGuard(10, mutex))
     {
-        // printf("Processing  a:%06lX \n", mm.aa);
+        if (tc29 && clean)
+        {
+            updateSetting(mm.aa, setting);
+        }
+        if (mm.aa && mm.aa == ownIcao)
+        {
+            const auto tc = data[4] >> 3;
+            if (clean && tc == 19)
+            {
+                mode_s_decode_phase2(&state, &mm);
+                if (mm.mesub >= 1 && mm.mesub <= 4 && mm.gnssMinusBaroFeet != INT16_MIN)
+                {
+                    ownshipState.setPressureOffset(-mm.gnssMinusBaroFeet * FT_TO_M, GATAS::PressureSource::ADSBDerived);
+                }
+            }
+            else if (radio && clean && tc >= 9 && tc <= 18)
+            {
+                mode_s_decode_phase2(&state, &mm);
+                ownAltitude(mm.altitude);
+            }
+            return;
+        }
         auto usTime = CoreUtils::monotonic();
         auto positionTime = CoreUtils::timeUs32();
         if (ignoredAirplanes.ifContainsThenUpdate(mm.aa, usTime))
@@ -364,7 +503,7 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
         else if (mm.metype == 19 && mm.mesub >= 1 && mm.mesub <= 4)
         {
             auto &difference = adsbDataCollector.current().gnssMinusBaroMetres;
-            if (mm.gnssMinusBaroFeet == INT16_MIN)
+            if (!clean || mm.gnssMinusBaroFeet == INT16_MIN)
             {
                 difference.reset();
             }
@@ -385,21 +524,13 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
             }
         }
 
-        // Used to take specific performance measurements
-        // auto usDuration = CoreUtils::timeUs32Raw();
-        // const static int EVERY = 250;
-        // static int count = 0;
-        // static uint32_t duration = 0;
-        // duration = duration + (usDuration - usSinceBoot);
-        // count += 1;
-        // if (count % EVERY == 0)
-        // {
-        //     puts("\033[;H");
-        //     printf("\n counter:%d msgCount:%d took:%.2fus\n", count, msgCount, (float)duration / EVERY);
-        //     duration = 0;
-        //     adsbDataCollector.dump();
-        // }
-        if (adsbDataCollector.positionUpdatedAndValid())
+        const bool positionUpdated = adsbDataCollector.positionUpdatedAndValid();
+        if (!positionUpdated && mm.metype == 19 && mm.mesub >= 1 && mm.mesub <= 4 &&
+            freshOwnship(ownshipState.location.load().timestamp))
+        {
+            updateOffset(mm.aa, adsbDataCollector.current().gnssMinusBaroMetres);
+        }
+        if (positionUpdated)
         {
             statistics.totalMsgReceived += 1;
             auto &current = adsbDataCollector.current();
@@ -408,13 +539,10 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
 
             const auto ellipseHeight = current.ellipseHeight();
             const int64_t verticalMetres = static_cast<int64_t>(ellipseHeight) - ownship.ellipseHeight;
-            if (classifyModeS && radio)
-            {
-                const bool nearby = freshOwnship(ownship.timestamp) &&
-                    GATAS::OwnshipState::withinAdsbReferenceRange(fromOwn.distance, verticalMetres);
-                SpinlockGuard guard(CoreUtils::sharedSpinLock());
-                localQnh.position(mm.aa, nearby, CoreUtils::timeS32());
-            }
+            const bool fresh = clean && freshOwnship(ownship.timestamp);
+            const auto difference = current.gnssMinusBaroAgeSeconds <= 30
+                ? current.gnssMinusBaroMetres : etl::optional<int16_t>{};
+            updateNearby(mm.aa, fresh ? fromOwn.distance : 10'001, verticalMetres, difference, mm.metype == 19);
             // Altitude filtering + Radius filtering
             // to prevent aircraft taking up resources that are not a factor.
             if (outOfAltitudeRange(ownship, ellipseHeight) || fromOwn.distance > filterRadius)
@@ -430,16 +558,9 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
                 return;
             }
 
-            if (current.gnssMinusBaroMetres &&
-                current.gnssMinusBaroAgeSeconds <= GATAS::OwnshipState::ADSB_OFFSET_REPORT_MAX_AGE_SECONDS &&
-                freshOwnship(ownship.timestamp))
-            {
-                ownshipState.updateAdsbAltitudeDifference(mm.aa, *current.gnssMinusBaroMetres, fromOwn.distance, verticalMetres,
-                                                          current.lastSeenSeconds - current.gnssMinusBaroAgeSeconds);
-            }
-
             // printf("Received  t:%06ld a:%06lX gnsAlt:%ldm gnsAlt:%0.2fft\n", usTime / 1'000'000, current.icao, current.ellipseHeight, current.ellipseHeight * M_TO_FT);
-            GATAS::AircraftPositionInfo position{positionTime - ADSBDECODER_US_DELAY_SERIAL_AND_OVERHEAD,
+            GATAS::AircraftPositionInfo position{
+                positionTime - ADSBDECODER_US_DELAY_SERIAL_AND_OVERHEAD,
                 current.callSign,
                 mm.aa,
                 GATAS::AddressType::ICAO,
@@ -481,6 +602,14 @@ void ADSBDecoder::on_receive(const GATAS::Every5SecMsg &msg)
         auto usTime = CoreUtils::monotonic();
         ignoredAirplanes.evictOldEntries(usTime);
         adsbDataCollector.evictOldEntries(usTime);
+        for (auto &entry : nearby)
+        {
+            if (!entry.positioned)
+            {
+                entry = {};
+            }
+            entry.positioned = false;
+        }
     }
 }
 
@@ -508,48 +637,44 @@ void ADSBDecoder::getData(etl::string_stream &stream, const etl::string_view pat
     stream << ",\"totalMsgIgnored:k\":" << statistics.totalMsgIgnored;
     stream << ",\"msgMissed:k\":" << statistics.msgMissed;
     stream << ",\"filterRadius:mi\":" << filterRadius;
-    if (classifyModeS)
+    decltype(nearby) snapshot;
+    if (!mutex)
     {
-        SettingReport adsb, commB;
-        etl::optional<ADSB::LocalQnh::Estimate> estimate;
-        const auto now = CoreUtils::timeS32();
-        const bool positioned = freshOwnship(ownshipState.location.load().timestamp);
+        stream << "}";
+        return;
+    }
+    if (auto guard = SemaphoreGuard(0, mutex))
+    {
+        etl::copy_n(nearby, std::size(nearby), snapshot);
+    }
+    else
+    {
+        stream << "}";
+        return;
+    }
+    for (const auto &entry : snapshot)
+    {
+        if (!entry.icao)
         {
-            SpinlockGuard guard(CoreUtils::sharedSpinLock());
-            adsb = modeS.targetState;
-            commB = modeS.commB;
-            if (positioned)
-            {
-                estimate = localQnh.estimate(now);
-            }
+            continue;
         }
-        const auto showSetting = [&](const char *name, const SettingReport &report)
+        stream << ",\"Nearby ";
+        constexpr char hex[] = "0123456789ABCDEF";
+        for (int shift = 20; shift >= 0; shift -= 4)
         {
-            const auto age = now - report.observedSeconds;
-            stream << ",\"" << name << "\":\"";
-            if (report.count && age <= GATAS::OwnshipState::ADSB_OFFSET_MAX_AGE_SECONDS)
-            {
-                stream << report.tenthsHpa / 10 << "." << report.tenthsHpa % 10 << " hPa (" << age << " s ago)";
-            }
-            else
-            {
-                stream << "Unavailable";
-            }
-            stream << "\"";
-        };
-        showSetting("ADSB setting", adsb);
-        showSetting("Comm-B setting candidate", commB);
-        stream << ",\"Local QNH estimate\":\"";
-        if (estimate)
+            const char digit[] = {hex[(entry.icao >> shift) & 15], 0};
+            stream << digit;
+        }
+        stream << "\":\"QNH ";
+        if (entry.qnhTenths)
         {
-            stream << estimate->tenthsHpa / 10 << "." << estimate->tenthsHpa % 10 << " hPa ("
-                   << static_cast<unsigned>(estimate->aircraft) << " aircraft)";
+            stream << entry.qnhTenths / 10 << "." << entry.qnhTenths % 10 << " hPa";
         }
         else
         {
-            stream << "Unavailable";
+            stream << "-";
         }
-        stream << "\"";
+        stream << ", offset " << (entry.hasOffset ? "yes" : "no") << "\"";
     }
     stream << "}";
 }

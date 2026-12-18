@@ -128,7 +128,7 @@ static void sendDump1090Frame(etl::imessage_bus &bus, const uint8_t *frame)
     sendFrame(bus, frame, GATAS::TrafficIngress::Dump1090);
 }
 
-TEST_CASE("DF17 own altitude works without experimental Mode S or a position fix", "[ownship]")
+TEST_CASE("ADS-B own altitude is not stored as a pressure offset without a position fix", "[ownship]")
 {
     etl::message_bus<4> localBus;
     MockConfig config{localBus};
@@ -144,13 +144,10 @@ TEST_CASE("DF17 own altitude works without experimental Mode S or a position fix
     uint8_t frame[14];
     CoreUtils::hexStrToByteArray("8d502cd1589992ecbaf1a4140b65", frame);
     sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
-    REQUIRE_FALSE(state.selectedPressureAltitude());
+    REQUIRE_FALSE(state.offsetCalls);
     time_us_64_SET(before + 500'000);
     sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
-    const auto result = state.selectedPressureAltitude();
-    REQUIRE(result);
-    REQUIRE(GATAS::PressureSource::OwnTransponder == result->method);
-    CHECK(Catch::Approx(29625 * FT_TO_M) == result->metres);
+    REQUIRE_FALSE(state.offsetCalls);
     CHECK_FALSE(observer.received);
     time_us_64_SET(before);
 }
@@ -335,14 +332,61 @@ TEST_CASE("Test heading and direction received aircraft", "[single-file]")
     sendDump1090Frame(bus, data);
     CoreUtils::hexStrToByteArray("8d502cd15899965802eb001f31d8", data);
     sendDump1090Frame(bus, data);
-    REQUIRE_FALSE(ownshipState.selectedPressureAltitude());
-    // A second nearby aircraft confirms the decoded GNSS-minus-baro offset.
-    ownshipState.updateAdsbAltitudeDifference(0x123456, -205, 0, 0, static_cast<uint32_t>(CoreUtils::monotonic() / 1'000'000));
-    const auto selected = ownshipState.selectedPressureAltitude();
-    REQUIRE(selected.has_value());
-    REQUIRE(GATAS::PressureSource::ADSBDerived == selected->method);
-    REQUIRE(9029 == selected->metres);
+    REQUIRE(ownshipState.offsetCalls);
+    REQUIRE(ownshipState.lastSource == GATAS::PressureSource::ADSBDerived);
+    CHECK(ownshipState.lastOffset == 205);
+    const auto calls = ownshipState.offsetCalls;
+    CoreUtils::hexStrToByteArray("8d502cd19908c532903c9cced691", data);
+    sendDump1090Frame(bus, data);
+    REQUIRE(ownshipState.offsetCalls == calls + 1);
+}
 
+TEST_CASE("Only the closest nearby offset is forwarded")
+{
+    etl::message_bus<4> localBus;
+    MockConfig config{localBus};
+    GATAS::OwnshipState state;
+    ADSBDecoder decoder(localBus, config, state);
+    decoder.updateNearby(1, 10001, 0, 40, true);
+    decoder.updateNearby(1, 100, -915, 40, true);
+    REQUIRE(state.offsetCalls == 0);
+    decoder.updateNearby(1, 100, 914, 40, true);
+    REQUIRE(state.lastOffset == -40);
+    decoder.updateNearby(2, 200, 0, -20, true);
+    decoder.updateNearby(1, 100, 914, 50, true);
+    REQUIRE(state.lastOffset == 20);
+    REQUIRE(state.offsetCalls == 2);
+    decoder.updateNearby(2, 200, 0, -20, true);
+    REQUIRE(state.offsetCalls == 3);
+    decoder.updateNearby(2, 200, 915, -20, true);
+    decoder.updateNearby(1, 100, 914, 0, true);
+    REQUIRE(state.lastOffset == 0);
+}
+
+TEST_CASE("Nearby candidates retain the closest six and expire without positions")
+{
+    etl::message_bus<4> localBus;
+    MockConfig config{localBus};
+    GATAS::OwnshipState state;
+    ADSBDecoder decoder(localBus, config, state);
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(decoder.postConstruct() == GATAS::PostConstruct::OK);
+    for (unsigned i = 1; i <= 7; ++i)
+    {
+        decoder.updateNearby(i, i * 100, 0, etl::nullopt, false);
+    }
+    decoder.updateNearby(8, 50, 0, etl::nullopt, false);
+    for (const auto &entry : decoder.nearby)
+    {
+        REQUIRE(entry.icao != 6);
+        REQUIRE(entry.icao != 7);
+    }
+    decoder.on_receive(GATAS::Every5SecMsg{});
+    decoder.updateOffset(8, 10);
+    REQUIRE(state.offsetCalls == 1);
+    decoder.on_receive(GATAS::Every5SecMsg{});
+    decoder.updateOffset(8, 10);
+    REQUIRE(state.offsetCalls == 1);
 }
 
 TEST_CASE("Test descending aircraft", "[single-file]")

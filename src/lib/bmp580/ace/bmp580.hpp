@@ -15,7 +15,10 @@ class Bmp580 : public BaseModule, public etl::message_router<Bmp580, GATAS::Ever
     GATAS::OwnshipState &ownshipState;
     i2c_inst *i2c = nullptr;
     uint8_t address = 0;
-    float lastPressurehPa = GATAS::INVALID_PRESSSURE_HPA;
+    struct
+    {
+        float lastPressurehPa = GATAS::INVALID_PRESSSURE_HPA;
+    } statistics;
 
     template <size_t Size>
     bool readRegisters(uint8_t reg, uint8_t (&data)[Size]) const;

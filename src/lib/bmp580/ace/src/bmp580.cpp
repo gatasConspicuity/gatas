@@ -118,7 +118,7 @@ void Bmp580::start()
 
 void Bmp580::getData(etl::string_stream &stream, const etl::string_view) const
 {
-    stream << "{\"lastPressurehPa:hpa\":" << etl::format_spec{}.precision(1) << lastPressurehPa
+    stream << "{\"lastPressurehPa:hpa\":" << etl::format_spec{}.precision(1) << statistics.lastPressurehPa
            << GATAS::RESET_FORMAT << "}";
 }
 
@@ -140,8 +140,7 @@ void Bmp580::on_receive(const GATAS::Every1SecMsg &)
         return;
     }
 
-    lastPressurehPa = pressure / 6400.0f;
-    const GATAS::BarometricPressure sample{lastPressurehPa, GATAS::PressureSource::PressureSensor};
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal, sample);
+    statistics.lastPressurehPa = pressure / 6400.0f;
+    ownshipState.updateBarometricPressure(statistics.lastPressurehPa , GATAS::PressureSource::SensorInternal);
     getBus().receive(GATAS::BarometricPressureMsg{});
 }

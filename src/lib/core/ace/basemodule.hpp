@@ -195,7 +195,7 @@ public:
     }
 
     /**
-     * get any data out of a module. THis will usually show some internal informatoion about an module
+     * get any data out of a module. THis will usually show some internal informatoion about an module, not used for any usage outside teh UI
      *
      * @param stream the string stream to store data. Usually JSON is used for this unless there is a good reason to use some other format
      * @param path the path to the data

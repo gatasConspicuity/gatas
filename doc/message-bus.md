@@ -6,12 +6,27 @@ ADSBDecoder reads the selected aircraft at startup and on ConfigUpdatedMsg
 for Config or ADSBDecoder. An ICAO change clears pending and confirmed
 transponder altitude, nearby offsets and Local QNH votes. Only an active ICAO
 aircraft profile can use its own directly received transponder altitude.
-OwnshipState prefers a confirmed transponder altitude for 30 seconds, then
-a fresh internal or external pressure sensor. Next it can subtract the mean
-of two distinct nearby aircraft’s GNSS-minus-baro offsets from fresh ownship
-ellipsoid height. Both offsets must be within 30 m of one another and at
-most 30 seconds old. Reference limits are less than 10 km horizontally and
-750 m vertically. Selected altimeter settings are diagnostic only.
+OwnshipState uses one correction in metres per source. Add the correction
+to WGS84 ellipsoid height to obtain standard pressure altitude. The sensor,
+phone and server supply ambient pressure. A confirmed DF4 or DF17 reply
+supplies pressure altitude directly. DF20 can corroborate an earlier reply.
+A direct reading can be used without GPS, but learning a correction requires
+a fix no more than five seconds old.
+
+Live sources take priority in this order.
+
+1. Confirmed own transponder (30 seconds).
+2. Onboard pressure sensor, then phone sensor (five seconds).
+3. Nearby ADS-B consensus (30 seconds). The decoder negates the mean of two
+   independent GNSS-minus-baro reports within 30 m of one another, each at
+   most 30 seconds old and within 10 km horizontally and 750 m vertically.
+4. Calculated pressure, then pressure with an unspecified source (five seconds).
+
+When these sources go quiet, the newest learned correction can be applied
+to a fresh fix for up to one hour from observation. It is an estimate.
+Changing altitude, geography or weather can affect its accuracy. A missing
+fix never extends the lifetime of an absolute altitude. Selected altimeter
+settings remain diagnostic only.
 
 GatasConnect sends ownship V3 (COBS type 14) through its existing UDP/Bluetooth
 routes. It queries physical sensors independently of the local transponder
