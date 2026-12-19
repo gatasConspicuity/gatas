@@ -6,8 +6,8 @@ runs:
     - name: Install Dependencies
       shell: bash
       run: |
-        sudo apt-get remove --purge gcc-11 gcc-12 gcc-13
-        sudo apt-get install tree git python3 ninja-build cmake gcc-14 g++-14 build-essential libusb-dev python3-pycryptodome libatomic1 curl xz-utils
+        sudo apt-get update
+        sudo apt-get install -y tree git python3 ninja-build cmake gcc-14 g++-14 build-essential libusb-dev python3-pycryptodome libatomic1 curl xz-utils
         sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100
         sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100
 
