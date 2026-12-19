@@ -96,10 +96,10 @@ void AbstractTransceiver::getData(etl::string_stream &stream, const etl::string_
     if (radioVersion)
     {
         stream << ",\"revision\":\"" << (radioVersion >> 8) << "." << (radioVersion & 255) << "\"";
-        stream << ",\"rxDoneIrqs\":" << rxDoneIrqs.load();
-        stream << ",\"fifoOverruns\":" << fifoOverruns.load();
-        stream << ",\"partialFifo\":" << partialFifo.load();
-        stream << ",\"rearmFailures\":" << rearmFailures.load();
+        stream << ",\"rxDoneIrqs\":" << rxDoneIrqs;
+        stream << ",\"fifoOverruns\":" << fifoOverruns;
+        stream << ",\"partialFifo\":" << partialFifo;
+        stream << ",\"rearmFailures\":" << rearmFailures;
     }
     stream << ",\"rxTimeout:k\":" << statistics.rxTimeout;
     stream << ",\"unexpectedTimeout:err\":" << statistics.unexpectedTimeout;

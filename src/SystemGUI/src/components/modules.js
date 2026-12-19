@@ -63,6 +63,7 @@ class GaTasModules extends El {
       "GDLoverUDP",
       "Dump1090Client",
       "Bmp280",
+      "Bmp580",
       "Sx1262_0",
       "Sx1262_1",
       "Lr2021_0",

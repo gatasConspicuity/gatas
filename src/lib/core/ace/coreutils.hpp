@@ -8,6 +8,7 @@
 #include "pico/time.h"
 
 #include "messages.hpp"
+#include "ownshipstate.hpp"
 #include "spinlockguard.hpp"
 
 #include "etl/string.h"
@@ -22,6 +23,64 @@ namespace CoreUtils
 
     spin_lock_t *sharedSpinLock();
 
+    /**
+     * Resolve traffic altitude in whole metres using the same altitude reference as ownship when possible.
+     * With valid ownship pressure altitude, prefer the target's reported pressure altitude. Otherwise,
+     * estimate the target's pressure altitude by adding its ellipsoid-height difference to ownship's
+     * pressure altitude.
+     *
+     * Without ownship pressure altitude, allowMslFallback uses the target's ellipsoid height minus
+     * ownship's geoid separation, even if the target reports pressure altitude. With fallback disabled,
+     * use the target's reported pressure altitude when available.
+     *
+     * Return an empty optional if no altitude can be resolved or it is outside the int32_t range.
+     */
+    inline etl::optional<int32_t> resolveTrafficAltitude(const GATAS::AircraftPositionInfo &position,
+                                                         const GATAS::OwnshipState &state,
+                                                         bool allowMslFallback)
+    {
+        const auto offset = state.bestPressureOffset();
+        const auto fix = state.location.load();
+        // A pressure reference needs both an unexpired offset and a recent ownship fix.
+        const bool hasPressure = offset && fix.timestamp != 0 &&
+                                 timeUs32() - fix.timestamp <= GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US;
+        // Prefer reported pressure altitude when ownship uses pressure or MSL fallback is disabled.
+        if (position.isPressureAltitudeValid() && (hasPressure || !allowMslFallback))
+        {
+            return position.pressureAlt;
+        }
+
+        int64_t altitudeMetres = position.ellipseHeight;
+        // Estimate traffic pressure altitude from the height difference to ownship.
+        if (hasPressure)
+        {
+            const float ownshipPressure = static_cast<float>(fix.ellipseHeight) + offset->metres;
+            // Check that ownship pressure altitude fits before converting to whole metres.
+            if (ownshipPressure < static_cast<float>(INT32_MIN) ||
+                ownshipPressure >= -static_cast<float>(INT32_MIN))
+            {
+                return etl::nullopt;
+            }
+            altitudeMetres += static_cast<int32_t>(ownshipPressure) - int64_t{fix.ellipseHeight};
+        }
+        else if (allowMslFallback)
+        {
+            // Approximate traffic MSL altitude using ownship's geoid separation.
+            altitudeMetres -= fix.geoidSeparation;
+        }
+        else
+        {
+            // No pressure altitude is usable and MSL fallback is disabled.
+            return etl::nullopt;
+        }
+
+        // Check that the calculated traffic altitude fits the return type.
+        if (altitudeMetres < INT32_MIN || altitudeMetres > INT32_MAX)
+        {
+            return etl::nullopt;
+        }
+        return static_cast<int32_t>(altitudeMetres);
+    }
 
     /**
      * Get a timestamp in us aligned on PPS so that for example45000 is at the exact pps

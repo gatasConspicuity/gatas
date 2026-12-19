@@ -170,6 +170,73 @@ public:
         }
     }
 
+    etl::optional<float> nearbyPressureOffset(const GATAS::OwnshipPositionInfo &ownship) const
+    {
+        const auto now = CoreUtils::timeUs32();
+        if (ownship.timestamp == 0 || now - ownship.timestamp > GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US)
+        {
+            return etl::nullopt;
+        }
+
+        struct Candidate
+        {
+            uint64_t distanceSquared = UINT64_MAX;
+            const GATAS::AircraftPositionInfo *position = nullptr;
+        };
+        Candidate closest;
+        Candidate second;
+        forEachPosition([&](const GATAS::AircraftPositionInfo &position)
+        {
+            if (position.protocol != GATAS::ConspicuityProtocol::ADSB ||
+                position.ingress != GATAS::TrafficIngress::Transceiver ||
+                position.adsbPressureOffset == INT16_MAX || isExpired(position, now))
+            {
+                return;
+            }
+
+            // Whole metres within 3,000 ft (914.4 m).
+            const int64_t vertical = int64_t{position.ellipseHeight} - ownship.ellipseHeight;
+            if (vertical < -914 || vertical > 914)
+            {
+                return;
+            }
+            const auto horizontal = position.relativeFromOwn(ownship.lat, ownship.lon).distance;
+            if (horizontal > adaptiveRadius)
+            {
+                return;
+            }
+
+            const Candidate candidate{uint64_t{horizontal} * horizontal + static_cast<uint64_t>(vertical * vertical), &position};
+            if (candidate.distanceSquared < closest.distanceSquared)
+            {
+                second = closest;
+                closest = candidate;
+            }
+            else if (candidate.distanceSquared < second.distanceSquared)
+            {
+                second = candidate;
+            }
+        });
+        if (!second.position)
+        {
+            return etl::nullopt;
+        }
+
+        const float firstOffset = closest.position->adsbPressureOffset;
+        const float secondOffset = second.position->adsbPressureOffset;
+        // Compare the implied pressures at the same ownship height using the inverse ISA conversion.
+        const auto pressureAtOffset = [&](float offset)
+        {
+            const float altitude = static_cast<float>(ownship.ellipseHeight) + offset;
+            return 1013.25f * std::pow(1.0f - altitude / 44330.77f, 1.0f / 0.190263f);
+        };
+        if (std::abs(pressureAtOffset(firstOffset) - pressureAtOffset(secondOffset)) <= 2.0f)
+        {
+            return (firstOffset + secondOffset) * 0.5f;
+        }
+        return etl::nullopt;
+    }
+
     void ddbEnabled(bool enabled)
     {
         ddbLookupsEnabledFlag = enabled;

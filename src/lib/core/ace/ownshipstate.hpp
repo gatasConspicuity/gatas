@@ -41,8 +41,18 @@ namespace GATAS
             PressureSource::CalculatedExternal,
         };
 
-        static constexpr uint64_t PRESSURE_MAX_AGE_US =
-            3'600'000'000ULL;
+        static constexpr uint64_t pressureMaxAgeUs(PressureSource source)
+        {
+            switch (source)
+            {
+            case PressureSource::ADSBOwnship:
+                return 30'000'000ULL;
+            case PressureSource::ADSBDerived:
+                return 1'800'000'000ULL;
+            default:
+                return 3'600'000'000ULL;
+            }
+        }
 
         SynchronizedValue<Reading> pressure[std::size(priority)];
 
@@ -50,20 +60,13 @@ namespace GATAS
             float offsetMetres,
             PressureSource source)
         {
-            if (!std::isfinite(offsetMetres) ||
-                offsetMetres == INVALID_BARO_ALTITUDE)
-            {
-                return;
-            }
-
             for (std::size_t i = 0; i < std::size(priority); ++i)
             {
                 if (priority[i] == source)
                 {
-                    pressure[i].store(Reading{
-                        time_us_64(),
-                        offsetMetres
-                    });
+                    pressure[i].store(offsetMetres == INVALID_BARO_ALTITUDE
+                                          ? Reading{}
+                                          : Reading{time_us_64(), offsetMetres});
 
                     return;
                 }
@@ -71,36 +74,29 @@ namespace GATAS
         }
 
     public:
-        static constexpr uint32_t OWNSHIP_POSITION_MAX_AGE_US =    5'000'000;
+        static constexpr uint32_t OWNSHIP_POSITION_MAX_AGE_US = 5'000'000;
 
         SynchronizedValue<OwnshipPositionInfo> location;
 
-        void init(spin_lock_t* lock)
+        void init(spin_lock_t *lock)
         {
             location.init(lock);
             location.store(OwnshipPositionInfo{});
 
-            for (auto& reading : pressure)
+            for (auto &reading : pressure)
             {
                 reading.init(lock);
                 reading.store(Reading{});
             }
         }
 
-#ifdef UNIT_TESTING
-        unsigned offsetCalls = 0;
-        unsigned pressureCalls = 0;
-        float lastOffset = 0;
-        float lastPressure = 0;
-        PressureSource lastSource = PressureSource::Unavailable;
-#endif
-
         // Pressure altitude minus WGS84 ellipsoid height.
-        void setPressureOffset(
-            float offsetMetres,
-            PressureSource source)
+        void setPressureOffset(float offsetMetres, PressureSource source)
         {
-            storePressureOffset(offsetMetres, source);
+            if (std::isfinite(offsetMetres) && offsetMetres != INVALID_BARO_ALTITUDE)
+            {
+                storePressureOffset(offsetMetres, source);
+            }
         }
 
         // Convert measured ambient pressure in hPa to
@@ -109,6 +105,12 @@ namespace GATAS
             float pressureHpa,
             PressureSource source)
         {
+
+            if (pressureHpa == INVALID_PRESSSURE_HPA)
+            {
+                storePressureOffset(INVALID_BARO_ALTITUDE, source);
+                return;
+            }
 
             if (!std::isfinite(pressureHpa) ||
                 pressureHpa <= 0.0f)
@@ -129,25 +131,45 @@ namespace GATAS
 
             // ISA pressure altitude in metres.
             const float pressureAltitude =
-                44330.77f * (
-                    1.0f - std::pow(
-                        pressureHpa / 1013.25f,
-                        0.190263f));
+                44330.77f * (1.0f - std::pow(
+                                        pressureHpa / 1013.25f,
+                                        0.190263f));
 
             const float offset =
                 pressureAltitude -
                 static_cast<float>(fix.ellipseHeight);
 
-            storePressureOffset(offset, source);
+            setPressureOffset(offset, source);
+        }
+
+        // Pressure altitude in metres at the current ownship fix.
+        etl::optional<float> getPressureAltitude(bool measuredOnly = false) const
+        {
+            const auto fix = location.load();
+            if (fix.timestamp == 0 || CoreUtils::timeUs32() - fix.timestamp > OWNSHIP_POSITION_MAX_AGE_US)
+            {
+                return etl::nullopt;
+            }
+            if (const auto offset = bestPressureOffset(measuredOnly))
+            {
+                return static_cast<float>(fix.ellipseHeight) + offset->metres;
+            }
+            return etl::nullopt;
         }
 
         // Return the highest-priority reading that has
         // not expired.
         etl::optional<PressureOffsetEstimate>
-        bestPressureOffset() const
+        bestPressureOffset(bool measuredOnly = false) const
         {
+            const auto nowUs = time_us_64();
             for (std::size_t i = 0; i < std::size(priority); ++i)
             {
+                if (measuredOnly && priority[i] != PressureSource::SensorInternal &&
+                    priority[i] != PressureSource::SensorExternal)
+                {
+                    continue;
+                }
                 const auto reading = pressure[i].load();
 
                 if (reading.observedUs == UINT64_MAX)
@@ -155,10 +177,7 @@ namespace GATAS
                     continue;
                 }
 
-                const uint64_t ageUs =
-                    time_us_64() - reading.observedUs;
-
-                if (ageUs > PRESSURE_MAX_AGE_US)
+                if (nowUs > reading.observedUs && nowUs - reading.observedUs > pressureMaxAgeUs(priority[i]))
                 {
                     continue;
                 }
@@ -167,8 +186,7 @@ namespace GATAS
                     reading.offset,
                     priority[i],
                     static_cast<uint32_t>(
-                        reading.observedUs / 1000ULL)
-                };
+                        reading.observedUs / 1000ULL)};
             }
 
             return etl::nullopt;

@@ -174,7 +174,7 @@ void Gdl90Service::on_receive(const GATAS::OwnshipPositionMsg &)
 {
     const auto pos = ownshipState.location.load();
     etl::optional<int32_t> altitudeMetres;
-    if (const auto pressureAltitude = ownshipState.calculatePressureAltitude())
+    if (const auto pressureAltitude = ownshipState.getPressureAltitude())
     {
         altitudeMetres = static_cast<int32_t>(pressureAltitude.value());
     }

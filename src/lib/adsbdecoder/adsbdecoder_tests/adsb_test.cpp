@@ -128,7 +128,7 @@ static void sendDump1090Frame(etl::imessage_bus &bus, const uint8_t *frame)
     sendFrame(bus, frame, GATAS::TrafficIngress::Dump1090);
 }
 
-TEST_CASE("ADS-B own altitude is not stored as a pressure offset without a position fix", "[ownship]")
+TEST_CASE("Ownship ADS-B altitude does not enter the Mode S pressure path", "[ownship]")
 {
     etl::message_bus<4> localBus;
     MockConfig config{localBus};
@@ -144,10 +144,10 @@ TEST_CASE("ADS-B own altitude is not stored as a pressure offset without a posit
     uint8_t frame[14];
     CoreUtils::hexStrToByteArray("8d502cd1589992ecbaf1a4140b65", frame);
     sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
-    REQUIRE_FALSE(state.offsetCalls);
+    REQUIRE_FALSE(state.bestPressureOffset());
     time_us_64_SET(before + 500'000);
     sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
-    REQUIRE_FALSE(state.offsetCalls);
+    REQUIRE_FALSE(state.bestPressureOffset());
     CHECK_FALSE(observer.received);
     time_us_64_SET(before);
 }
@@ -293,13 +293,14 @@ TEST_CASE("Test heading and direction received aircraft", "[single-file]")
     ownship.ellipseHeight = 10000;
     ownshipState.location.store(ownship);
 
+    const auto ingress = GENERATE(GATAS::TrafficIngress::Dump1090, GATAS::TrafficIngress::Transceiver);
     uint8_t data[14];
     CoreUtils::hexStrToByteArray("8d502cd1589992ecbaf1a4140b65", data);
-    sendDump1090Frame(bus, data);
+    sendFrame(bus, data, ingress);
     CoreUtils::hexStrToByteArray("8d502cd15899965802eb001f31d8", data);
-    sendDump1090Frame(bus, data);
+    sendFrame(bus, data, ingress);
     CoreUtils::hexStrToByteArray("8d502cd19908c532903c9cced691", data);
-    sendDump1090Frame(bus, data);
+    sendFrame(bus, data, ingress);
 
     REQUIRE(test.received == true);
     REQUIRE(test.position.address == 0x502CD1);
@@ -317,76 +318,8 @@ TEST_CASE("Test heading and direction received aircraft", "[single-file]")
     REQUIRE(test.position.distanceFromOwn == Catch::Approx(32551).margin(1));
     REQUIRE(test.position.relNorthFromOwn(ownship) == Catch::Approx(32099).margin(1));
     REQUIRE(test.position.relEastFromOwn(ownship) == Catch::Approx(-5402).margin(1));
-    // REQUIRE(test.position.bearingFromOwn == Catch::Approx(351).margin(0.5));
-    ownship.lat = test.position.lat;
-    ownship.lon = test.position.lon;
-    ownship.ellipseHeight = test.position.ellipseHeight;
-    time_us_Value += 10'000'000;
-    ownship.timestamp = CoreUtils::timeUs32() - 1;
-    ownshipState.location.store(ownship);
-    CoreUtils::hexStrToByteArray("8d502cd1589992ecbaf1a4140b65", data);
-    sendDump1090Frame(bus, data);
-    CoreUtils::hexStrToByteArray("8d502cd15899965802eb001f31d8", data);
-    sendDump1090Frame(bus, data);
-    CoreUtils::hexStrToByteArray("8d502cd19908c532903c9cced691", data);
-    sendDump1090Frame(bus, data);
-    CoreUtils::hexStrToByteArray("8d502cd15899965802eb001f31d8", data);
-    sendDump1090Frame(bus, data);
-    REQUIRE(ownshipState.offsetCalls);
-    REQUIRE(ownshipState.lastSource == GATAS::PressureSource::ADSBDerived);
-    CHECK(ownshipState.lastOffset == 205);
-    const auto calls = ownshipState.offsetCalls;
-    CoreUtils::hexStrToByteArray("8d502cd19908c532903c9cced691", data);
-    sendDump1090Frame(bus, data);
-    REQUIRE(ownshipState.offsetCalls == calls + 1);
-}
-
-TEST_CASE("Only the closest nearby offset is forwarded")
-{
-    etl::message_bus<4> localBus;
-    MockConfig config{localBus};
-    GATAS::OwnshipState state;
-    ADSBDecoder decoder(localBus, config, state);
-    decoder.updateNearby(1, 10001, 0, 40, true);
-    decoder.updateNearby(1, 100, -915, 40, true);
-    REQUIRE(state.offsetCalls == 0);
-    decoder.updateNearby(1, 100, 914, 40, true);
-    REQUIRE(state.lastOffset == -40);
-    decoder.updateNearby(2, 200, 0, -20, true);
-    decoder.updateNearby(1, 100, 914, 50, true);
-    REQUIRE(state.lastOffset == 20);
-    REQUIRE(state.offsetCalls == 2);
-    decoder.updateNearby(2, 200, 0, -20, true);
-    REQUIRE(state.offsetCalls == 3);
-    decoder.updateNearby(2, 200, 915, -20, true);
-    decoder.updateNearby(1, 100, 914, 0, true);
-    REQUIRE(state.lastOffset == 0);
-}
-
-TEST_CASE("Nearby candidates retain the closest six and expire without positions")
-{
-    etl::message_bus<4> localBus;
-    MockConfig config{localBus};
-    GATAS::OwnshipState state;
-    ADSBDecoder decoder(localBus, config, state);
-    xSemaphoreTakeValue = pdTRUE;
-    REQUIRE(decoder.postConstruct() == GATAS::PostConstruct::OK);
-    for (unsigned i = 1; i <= 7; ++i)
-    {
-        decoder.updateNearby(i, i * 100, 0, etl::nullopt, false);
-    }
-    decoder.updateNearby(8, 50, 0, etl::nullopt, false);
-    for (const auto &entry : decoder.nearby)
-    {
-        REQUIRE(entry.icao != 6);
-        REQUIRE(entry.icao != 7);
-    }
-    decoder.on_receive(GATAS::Every5SecMsg{});
-    decoder.updateOffset(8, 10);
-    REQUIRE(state.offsetCalls == 1);
-    decoder.on_receive(GATAS::Every5SecMsg{});
-    decoder.updateOffset(8, 10);
-    REQUIRE(state.offsetCalls == 1);
+    const int16_t expectedOffset = ingress == GATAS::TrafficIngress::Transceiver ? 205 : INT16_MAX;
+    CHECK(expectedOffset == test.position.adsbPressureOffset);
 }
 
 TEST_CASE("Test descending aircraft", "[single-file]")

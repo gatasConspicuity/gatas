@@ -61,22 +61,6 @@ TEST_CASE("Frequent ADS-B frames advance the pressure age across the raw clock w
     CHECK(GATAS::INVALID_BARO_ALTITUDE == collector.pressureAltitudeAt(startUs + 5'000'001));
 }
 
-TEST_CASE("ADS-B offset age preserves the observation time and saturates", "[adsb]")
-{
-    AdsbDataCollector<4, 5'000'000> collector;
-    REQUIRE(collector.start(1, 10'000'000));
-    auto &aircraft = collector.current();
-    aircraft.gnssMinusBaroMetres = 20;
-    REQUIRE(collector.start(1, 25'000'000));
-    REQUIRE(collector.start(1, 40'000'000));
-    CHECK(30 == aircraft.gnssMinusBaroAgeSeconds);
-    CHECK(10 == aircraft.lastSeenSeconds - aircraft.gnssMinusBaroAgeSeconds);
-    REQUIRE(collector.start(1, 41'000'000));
-    CHECK(31 == aircraft.gnssMinusBaroAgeSeconds);
-    REQUIRE(collector.start(1, 266'000'000));
-    CHECK(UINT8_MAX == aircraft.gnssMinusBaroAgeSeconds);
-}
-
 // TEST_CASE("AdsbDataCollector update and current", "[single-file]")
 // {
 //     AdsbDataCollector<100, 15'000'000> collector;

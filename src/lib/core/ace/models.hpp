@@ -407,9 +407,10 @@ namespace GATAS
         TrafficIngress ingress = TrafficIngress::Unknown;
         ConspicuityProtocol protocol;
         AircraftCategory aircraftType;
-        bool stealth;  // Privacy/Stealth option
-        bool noTrack;  // this aircraft does not want to be tracked
-        bool airborne; // Is the aircraft airborne
+        bool stealth : 1; // Privacy/Stealth option
+        bool noTrack : 1; // This aircraft does not want to be tracked
+        bool airborne : 1;
+        int16_t adsbPressureOffset = INT16_MAX; // Pressure altitude minus WGS84 height, in metres, from local ADS-B.
 
         CoreUtils::distanceRelNorthRelEastInt relativeFromOwn(float ownshipLat, float ownshipLon) const;
         //        CoreUtils::distanceRelNorthRelEastInt relativeFromOwn(const OwnshipMinimalPositionInfo &ownship) const;

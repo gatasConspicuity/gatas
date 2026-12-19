@@ -96,63 +96,6 @@ TEST_CASE("Mode S classifies the nominal payload and keeps parity overlays out o
     REQUIRE(json.find("5da82aa0f1c9e7") != json.npos);
     REQUIRE(json.find("8da82aa0ea3ab8674b5c08bb9580") != json.npos);
 
-    time_us_64_SET(20'000'000);
-    GATAS::OwnshipPositionInfo location{};
-    location.timestamp = CoreUtils::timeUs32();
-    ownship.location.store(location);
-    // Two independent recorded TC29 reports at 992.0 hPa. Inject just the
-    // proximity decisions here; reception alone does not establish locality.
-    send("8d406445ea04078cf33c080bfebb");
-    send("8d48415eea05f78d013c0864e103");
-    REQUIRE_FALSE(ownship.pressureCalls);
-    decoder.updateNearby(0x406445, 100, 0, etl::nullopt, false);
-    decoder.updateNearby(0x48415e, 200, 0, etl::nullopt, false);
-    send("8d406445ea04078cf33c080bfebb");
-    send("8d406445ea04078cf33c080bfebb");
-    REQUIRE_FALSE(ownship.pressureCalls);
-    send("8d48415eea05f78d013c0864e103");
-    REQUIRE(ownship.pressureCalls);
-    REQUIRE(ownship.lastPressure == 992.f);
-    REQUIRE(ownship.lastSource == GATAS::PressureSource::CalculatedInternal);
-    monitor.clear();
-    decoder.getData(output, "");
-    REQUIRE(monitor.find("Nearby 406445\":\"QNH 992.0 hPa, offset no") != monitor.npos);
-    REQUIRE(monitor.find("Nearby 48415E\":\"QNH 992.0 hPa, offset no") != monitor.npos);
-    REQUIRE(monitor.find("Local QNH estimate") == monitor.npos);
-    xSemaphoreTakeValue = pdFALSE;
-    monitor.clear();
-    decoder.getData(output, "");
-    xSemaphoreTakeValue = pdTRUE;
-    REQUIRE(xSemaphoreTakeWait == 0);
-    REQUIRE(monitor.find("Nearby ") == monitor.npos);
-    REQUIRE(monitor.back() == '}');
-    REQUIRE_FALSE(ownship.offsetCalls);
-    time_us_64_SET(60'000'000);
-    monitor.clear();
-    decoder.getData(output, "");
-    REQUIRE(monitor.find("QNH 992.0 hPa") != monitor.npos);
-}
-
-TEST_CASE("A different local setting does not veto an agreeing pair")
-{
-    etl::message_bus<4> bus;
-    MockConfig config{bus};
-    GATAS::OwnshipState state;
-    ADSBDecoder decoder{bus, config, state};
-    time_us_64_SET(1'000'000);
-    GATAS::OwnshipPositionInfo fix{};
-    fix.timestamp = CoreUtils::timeUs32();
-    state.location.store(fix);
-    for (unsigned i = 1; i <= 3; ++i)
-    {
-        decoder.updateNearby(i, 100, 0, etl::nullopt, false);
-    }
-    decoder.updateSetting(1, 9920);
-    decoder.updateSetting(2, 9928);
-    REQUIRE_FALSE(state.pressureCalls);
-    decoder.updateSetting(3, 9920);
-    REQUIRE(state.pressureCalls == 1);
-    time_us_64_SET(0);
 }
 
 TEST_CASE("Own transponder follows live aircraft selection and INI changes", "[ownship]")
@@ -182,6 +125,21 @@ addressType=ICAO
     REQUIRE(GATAS::PostConstruct::OK == decoder.postConstruct());
     decoder.start();
 
+    struct PressureObserver : etl::message_router<PressureObserver, GATAS::BarometricPressureMsg>
+    {
+        const GATAS::OwnshipState &state;
+        etl::optional<GATAS::PressureOffsetEstimate> observed;
+        unsigned notifications = 0;
+        explicit PressureObserver(const GATAS::OwnshipState &ownship) : state(ownship) {}
+        void on_receive(const GATAS::BarometricPressureMsg &)
+        {
+            observed = state.bestPressureOffset();
+            ++notifications;
+        }
+        void on_receive_unknown(const etl::imessage &) {}
+    } observer{state};
+    bus.subscribe(observer);
+
     auto &pool = BaseModule::getGlobalPool();
     uint64_t now = 1'000'000;
     const auto send = [&](const char *capture, uint8_t mask = 0,
@@ -205,44 +163,42 @@ addressType=ICAO
     constexpr auto b = "8d502cd1589992ecbaf1a4140b65";
     constexpr auto commB = "a00013198b51213820b4d5edd98d";
     send(a);
-    REQUIRE_FALSE(state.offsetCalls);
+    REQUIRE_FALSE(state.bestPressureOffset());
     GATAS::OwnshipPositionInfo fix{};
     fix.timestamp = CoreUtils::timeUs32();
     fix.ellipseHeight = 1000;
     state.location.store(fix);
     send(a, 1);
     send("20001338dbd37affffffffffffff");
-    REQUIRE_FALSE(state.offsetCalls);
+    REQUIRE_FALSE(state.bestPressureOffset());
     send(a);
-    REQUIRE(state.offsetCalls == 1);
-    CHECK(Catch::Approx(30000 * FT_TO_M - 1000) == state.lastOffset);
+    REQUIRE(state.bestPressureOffset());
+    CHECK(GATAS::PressureSource::ADSBOwnship == state.bestPressureOffset()->source);
+    CHECK(Catch::Approx(30000 * FT_TO_M - 1000) == state.bestPressureOffset()->metres);
+    CHECK(1 == observer.notifications);
+    REQUIRE(observer.observed);
+    CHECK(GATAS::PressureSource::ADSBOwnship == observer.observed->source);
+    const auto firstObservation = state.bestPressureOffset()->observedMs;
     send("8da82aa0ea3ab8674b5c08bb9580");
-    REQUIRE(state.pressureCalls == 1);
-    CHECK(Catch::Approx(1013.6f) == state.lastPressure);
-    decoder.updateNearby(1, 100, 0, 10, true);
+    CHECK(firstObservation == state.bestPressureOffset()->observedMs);
     bus.receive(GATAS::SelectAircraftRequestMsg{0x502cd1});
-    for (const auto &entry : decoder.nearby)
-    {
-        REQUIRE_FALSE(entry.icao);
-    }
-    state.offsetCalls = 0;
     send(a);
     send(b, 0, GATAS::TrafficIngress::Dump1090);
-    send(b, 0x80);
-    send("ad502cd1589992ecbaf1a4140b65", 0x20);
-    REQUIRE_FALSE(state.offsetCalls);
     send(b);
-    REQUIRE(state.offsetCalls == 1);
-    send(commB);
-    REQUIRE(state.offsetCalls == 2);
-    CHECK(Catch::Approx(29625 * FT_TO_M - 1000) == state.lastOffset);
-    REQUIRE(0 == decoder.adsbDataCollector.size());
-    now += 6'000'000;
-    send(b);
-    REQUIRE(state.offsetCalls == 2);
     send("8d502cd19908c532903c9cced691");
-    REQUIRE(state.offsetCalls == 3);
-    REQUIRE(state.lastSource == GATAS::PressureSource::ADSBDerived);
+    CHECK(firstObservation == state.bestPressureOffset()->observedMs);
+    now += 31'000'000;
+    send(commB);
+    CHECK_FALSE(state.bestPressureOffset()); // No recent fix for a new direct offset.
+    fix.timestamp = CoreUtils::timeUs32();
+    state.location.store(fix);
+    send(commB);
+    REQUIRE(state.bestPressureOffset());
+    CHECK(GATAS::PressureSource::ADSBOwnship == state.bestPressureOffset()->source);
+    CHECK(Catch::Approx(29625 * FT_TO_M - 1000) == state.bestPressureOffset()->metres);
+    REQUIRE(0 == decoder.adsbDataCollector.size());
+    CHECK(2 == observer.notifications);
+    bus.unsubscribe(observer);
     REQUIRE(config.setData("[config]\naircraftId=A\n", "/api/Config/config.ini"));
     REQUIRE(decoder.ownIcao == 0xa82aa0);
     REQUIRE(config.setData("[aircraft.A]\naddress=5254353\naddressType=FLARM\n", "/api/Config/aircraft.A.ini"));

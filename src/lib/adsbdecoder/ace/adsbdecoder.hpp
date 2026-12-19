@@ -69,21 +69,8 @@ private:
         uint8_t last11[7]{};
         uint8_t last17[14]{};
     } modeS;
-    struct NearbyAircraft
-    {
-        uint32_t icao;
-        uint32_t distanceSquared;
-        uint16_t qnhTenths;
-        bool hasOffset;
-        bool positioned;
-    };
-    NearbyAircraft nearby[6]{};
     uint32_t ownIcao = 0;
 
-    void updateNearby(uint32_t address, uint32_t horizontal, int64_t vertical,
-                      etl::optional<int16_t> difference, bool newDifference);
-    void updateOffset(uint32_t address, etl::optional<int16_t> difference);
-    void updateSetting(uint32_t address, uint16_t tenths);
     void ownAltitude(int32_t feet);
 
     void modeSData(etl::string_stream &stream) const;

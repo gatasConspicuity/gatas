@@ -37,31 +37,54 @@ bool Lr2021::initializeRadio()
     // Shared NRESET was pulsed by AceSpi. Only reset a dedicated radio pin here.
     if (resetPin != UINT8_MAX && !check(lr20xx_system_reset(this)))
     {
+        GATAS_WARN("lr20xx_system_reset");
         return false;
     }
     if (!waitReady())
     {
+        GATAS_WARN("waitReady");
         return false;
     }
     lr20xx_system_version_t version{};
     if (!check(lr20xx_system_get_version(this, &version)) || version.major == 0 || version.major == 0xff)
     {
+        GATAS_WARN("lr20xx_system_get_version, %d.%d", version.major, version.minor);
         return false;
     }
     radioVersion = (version.major << 8) | version.minor;
     GATAS_INFO("LR2021 silicon version %u.%u", version.major, version.minor);
     if (standBy(Standby::RC) != RadioStatus::OK)
     {
+        GATAS_WARN("Standby");
         return false;
     }
     if (!check(lr20xx_pram_load_pram_lr2021(this)))
     {
+        GATAS_WARN("lr20xx_pram_load_pram_lr2021");
         return false;
     }
+    lr20xx_system_errors_t preTcxoErrors = 0;
     if (tcxoVoltage >= 0)
     {
+        if (!check(lr20xx_system_get_errors(this, &preTcxoErrors)))
+        {
+            GATAS_WARN("lr20xx_system_get_errors_before_tcxo");
+            return false;
+        }
+        if (preTcxoErrors & LR20XX_SYSTEM_ERRORS_HF_XOSC_START_MASK)
+        {
+            // A startup attempt before TCXO power is configured can leave this
+            // sticky flag set. Preserve other flags for the final error check.
+            if (!check(lr20xx_system_clear_errors(this)))
+            {
+                GATAS_WARN("lr20xx_system_clear_errors_before_tcxo");
+                return false;
+            }
+            GATAS_WARN("Cleared pre-TCXO HF_XOSC_START error");
+        }
         if (!check(lr20xx_system_set_tcxo_mode(this, static_cast<lr20xx_system_tcxo_supply_voltage_t>(tcxoVoltage), tcxoStartupUs * 32)))
         {
+            GATAS_WARN("lr20xx_system_set_tcxo_mode");
             return false;
         }
     }
@@ -69,6 +92,7 @@ bool Lr2021::initializeRadio()
         !check(lr20xx_system_calibrate(this, LR20XX_SYSTEM_CALIB_LF_RC_MASK | LR20XX_SYSTEM_CALIB_HF_RC_MASK |
                                                  LR20XX_SYSTEM_CALIB_PLL_MASK | LR20XX_SYSTEM_CALIB_AAF_MASK | LR20XX_SYSTEM_CALIB_MU_MASK | LR20XX_SYSTEM_CALIB_PA_OFF_MASK)))
     {
+        GATAS_WARN("lr20xx_system_calibrate");
         return false;
     }
     // Semtech LF full single-ended PA defaults. Power is limited separately.
@@ -77,6 +101,7 @@ bool Lr2021::initializeRadio()
         !check(lr20xx_radio_common_set_rx_path(this, LR20XX_RADIO_COMMON_RX_PATH_LF, LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_NONE)) ||
         !check(lr20xx_radio_common_set_rx_tx_fallback_mode(this, LR20XX_RADIO_FALLBACK_STDBY_XOSC)))
     {
+        GATAS_WARN("lr20xx_radio_common_set_pa_cfg");
         return false;
     }
     for (int dio = 5; dio <= 11; ++dio)
@@ -95,6 +120,7 @@ bool Lr2021::initializeRadio()
             if (!check(lr20xx_system_set_dio_function(this, static_cast<lr20xx_system_dio_t>(dio), LR20XX_SYSTEM_DIO_FUNC_RF_SWITCH, LR20XX_SYSTEM_DIO_DRIVE_NONE)) ||
                 !check(lr20xx_system_set_dio_rf_switch_cfg(this, static_cast<lr20xx_system_dio_t>(dio), mask)))
             {
+                GATAS_WARN("lr20xx_system_set_dio_function");
                 return false;
             }
         }
@@ -103,18 +129,22 @@ bool Lr2021::initializeRadio()
         !check(lr20xx_system_set_dio_irq_cfg(this, static_cast<lr20xx_system_dio_t>(irqDio), 0)) ||
         !check(lr20xx_system_clear_irq_status(this, LR20XX_SYSTEM_IRQ_ALL_MASK)))
     {
+        GATAS_WARN("lr20xx_system_set_dio_function");
         return false;
     }
     lr20xx_system_errors_t errors = 0;
     if (!check(lr20xx_system_get_errors(this, &errors)))
     {
+        GATAS_WARN("lr20xx_system_get_errors");
         return false;
     }
+    errors |= static_cast<lr20xx_system_errors_t>(preTcxoErrors & ~LR20XX_SYSTEM_ERRORS_HF_XOSC_START_MASK);
     currentDeviceError = errors;
     if (errors != 0)
     {
         lastDeviceError = errors;
         ++statistics.deviceErrors;
+        GATAS_WARN("lastDeviceError %d", lastDeviceError);
         return false;
     }
     return !hasHalError();
