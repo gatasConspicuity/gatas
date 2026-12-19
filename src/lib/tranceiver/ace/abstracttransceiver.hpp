@@ -118,10 +118,13 @@ public:
           device(pins.spiDevice), radioNo(number),
           capabilities(capabilities), schedulerOnly(schedulerOnly),
           txEnabled(transmit), groundStation(ground), offsetHz(offset) {}
+
     static RadioPins readPins(const Configuration &config, etl::string_view name)
     {
-        return {config.hardwarePin(name, "cs"), config.hardwarePin(name, "busy"),
-                config.hardwarePin(name, "dio1"), config.hardwarePin(name, "rst"),
+        return {config.hardwarePin(name, "cs"),
+                config.hardwarePin(name, "busy"),
+                config.hardwarePin(name, "dio1"),
+                config.hardwarePin(name, "rst"),
                 config.hardwareSpiDevice(name)};
     }
     static uint8_t readCapabilities(const Configuration &, etl::string_view name,

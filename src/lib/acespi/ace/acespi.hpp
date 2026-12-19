@@ -48,8 +48,10 @@ public:
 
     AceSpi(etl::imessage_bus &bus, const Configuration &config, uint8_t device)
         : SpiModule(bus, SpiModule::NAMES[device]),
-          clk(config.hardwarePin(NAMES[device], "clk")), mosi(config.hardwarePin(NAMES[device], "mosi")),
-          miso(config.hardwarePin(NAMES[device], "miso")), rst(config.hardwarePin(NAMES[device], "rst")),
+          clk(config.hardwarePin(NAMES[device], "clk")), 
+          mosi(config.hardwarePin(NAMES[device], "mosi")),
+          miso(config.hardwarePin(NAMES[device], "miso")),
+          rst(config.hardwarePin(NAMES[device], "rst")),
           spi(config.hardwareValue(-1, NAMES[device], "spiNum")),
           lastBusFrequency(GATAS_SPI_DEFAULT_BUS_FREQUENCY), mutex(nullptr)
     {

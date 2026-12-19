@@ -24,9 +24,10 @@ namespace
     constexpr uint8_t DATA_READY = 0x01;
     constexpr uint8_t ODR_VALID = 0x80;
     constexpr uint8_t OVERSAMPLING = 0x40 | (4 << 3) | 1; // Pressure enabled, 16x pressure, 2x temperature.
-    constexpr uint8_t STANDBY_5_HZ = 0x80 | (0x18 << 2); // Deep standby disabled, 5 Hz.
+    constexpr uint8_t STANDBY_5_HZ = 0x80 | (0x18 << 2);  // Deep standby disabled, 5 Hz.
     constexpr uint8_t NORMAL_5_HZ = STANDBY_5_HZ | 1;
     constexpr uint32_t I2C_TIMEOUT_US = 2000;
+    constexpr uint8_t REG_TEMP_DATA = 0x1D;
 }
 
 Bmp580::Bmp580(etl::imessage_bus &bus, const Configuration &config, GATAS::OwnshipState &state)
@@ -70,7 +71,7 @@ GATAS::PostConstruct Bmp580::postConstruct()
     for (const auto candidate : ADDRESSES)
     {
         address = candidate;
-        uint8_t id[1];
+        uint8_t id[1] = {0};
         if (!readRegisters(REG_CHIP_ID, id) || id[0] != CHIP_ID)
         {
             continue;
@@ -104,6 +105,10 @@ GATAS::PostConstruct Bmp580::postConstruct()
         {
             return GATAS::PostConstruct::HARDWARE_ERROR;
         }
+        printf("Bmp580 at I2C address 0x%x\n", address);
+
+        Bmp580::on_receive({});
+
         return GATAS::PostConstruct::OK;
     }
 
@@ -122,26 +127,131 @@ void Bmp580::getData(etl::string_stream &stream, const etl::string_view) const
            << GATAS::RESET_FORMAT << "}";
 }
 
+// void Bmp580::on_receive(const GATAS::Every1SecMsg &)
+// {
+//     uint8_t status[1];
+//     uint8_t data[3]={0,0,0};
+//     if (!readRegisters(REG_INT_STATUS, status) || !(status[0] & DATA_READY) ||
+//         !readRegisters(REG_PRESS_DATA, data))
+//     {
+//         printf("Failed to read Bmp580 status");
+//         return;
+//     }
+
+//     // The BMP580 applies factory temperature compensation internally. PRESS_DATA is unsigned
+//     // little-endian Q18.6 in Pa, so divide by 64 to get Pa and by 100 to get hPa.
+//     const uint32_t pressure = uint32_t(data[0]) | (uint32_t(data[1]) << 8) | (uint32_t(data[2]) << 16);
+//     if (pressure == 0 || pressure == 0x7f7f7f)
+//     {
+//         printf("Incorrect pressure received");
+//         return;
+//     }
+
+//     lastPressurehPa = pressure / 6400.0f;
+//     printf("Pressure %f\n",lastPressurehPa);
+//     const GATAS::BarometricPressure sample{lastPressurehPa, GATAS::PressureSource::PressureSensor};
+//     ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal, sample);
+//     getBus().receive(GATAS::BarometricPressureMsg{});
+// }
+
 void Bmp580::on_receive(const GATAS::Every1SecMsg &)
 {
     uint8_t status[1];
-    uint8_t data[3];
-    if (!readRegisters(REG_INT_STATUS, status) || !(status[0] & DATA_READY) ||
-        !readRegisters(REG_PRESS_DATA, data))
+    uint8_t config[3];
+    uint8_t data[6];
+
+    // Clear previous data-ready status.
+    if (!readRegisters(REG_INT_STATUS, status))
+        return;
+
+    // Trigger a new measurement.
+    if (!writeRegister(REG_ODR_CONFIG, STANDBY_5_HZ | 0x02))
     {
         return;
     }
 
-    // The BMP580 applies factory temperature compensation internally. PRESS_DATA is unsigned
-    // little-endian Q18.6 in Pa, so divide by 64 to get Pa and by 100 to get hPa.
-    const uint32_t pressure = uint32_t(data[0]) | (uint32_t(data[1]) << 8) | (uint32_t(data[2]) << 16);
-    if (pressure == 0 || pressure == 0x7f7f7f)
+    vTaskDelay(1);
+
+    // Wait for measurement to complete.
+    bool ready = false;
+
+    for (int i = 0; i < 100; ++i)
+    {
+        sleep_ms(1);
+
+        if (!readRegisters(REG_INT_STATUS, status))
+            return;
+
+        if (status[0] & DATA_READY)
+        {
+            ready = true;
+            break;
+        }
+    }
+
+    if (!ready)
+    {
+        printf("BMP580 measurement timeout\n");
+        return;
+    }
+
+    if (!readRegisters(REG_INT_STATUS, status) ||
+        !readRegisters(REG_OSR_CONFIG, config) ||
+        !readRegisters(REG_TEMP_DATA, data))
+    {
+        printf("BMP580 I2C read failed\n");
+        return;
+    }
+
+    // Temperature: signed 24-bit.
+    int32_t temperature =
+        uint32_t(data[0]) |
+        (uint32_t(data[1]) << 8) |
+        (uint32_t(data[2]) << 16);
+
+    if (temperature & 0x800000)
+    {
+        temperature -= 0x1000000;
+    }
+
+    // Pressure: unsigned 24-bit.
+    const uint32_t pressure =
+        uint32_t(data[3]) |
+        (uint32_t(data[4]) << 8) |
+        (uint32_t(data[5]) << 16);
+
+    const float tempC = temperature / 65536.0f;
+    const float pressureHpa = pressure / 6400.0f;
+
+    printf(
+        "INT=%02X OSR=%02X ODR=%02X EFF=%02X "
+        "RAW=%06lX P=%.5f hPa T=%.5f C\n",
+        status[0],
+        config[0],
+        config[1],
+        config[2],
+        static_cast<unsigned long>(pressure),
+        pressureHpa,
+        tempC);
+
+    if (!(status[0] & DATA_READY) ||
+        (config[1] & 0x03) != 1 ||
+        !(config[0] & 0x40) ||
+        !(config[2] & ODR_VALID) ||
+        pressure == 0)
     {
         return;
     }
 
-    lastPressurehPa = pressure / 6400.0f;
-    const GATAS::BarometricPressure sample{lastPressurehPa, GATAS::PressureSource::PressureSensor};
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal, sample);
+    lastPressurehPa = pressureHpa;
+
+    const GATAS::BarometricPressure sample{
+        lastPressurehPa,
+        GATAS::PressureSource::PressureSensor};
+
+    ownshipState.updateBarometricPressure(
+        GATAS::BarometricSource::Internal,
+        sample);
+
     getBus().receive(GATAS::BarometricPressureMsg{});
 }

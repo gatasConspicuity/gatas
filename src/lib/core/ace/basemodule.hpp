@@ -376,7 +376,7 @@ public:
 
     uint8_t hardwarePin(etl::string_view module, etl::string_view key) const
     {
-        const int value = hardwareValue(-1, module, key);
+        const int value = hardwareValue(UINT8_MAX, module, key);
         return value >= 0 && value < UINT8_MAX ? static_cast<uint8_t>(value) : UINT8_MAX;
     }
 
