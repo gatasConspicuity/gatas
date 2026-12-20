@@ -128,6 +128,55 @@ static void sendDump1090Frame(etl::imessage_bus &bus, const uint8_t *frame)
     sendFrame(bus, frame, GATAS::TrafficIngress::Dump1090);
 }
 
+TEST_CASE("ADSBDecoder loads and refreshes the configured altitude filters")
+{
+    etl::message_bus<4> bus;
+    struct FilterConfig : MockConfig
+    {
+        using MockConfig::MockConfig;
+        int above = 1'200;
+        int below = 800;
+        mutable unsigned reads = 0;
+
+        int valueByPath(int fallback, etl::string_view section, etl::string_view key) const override
+        {
+            if (section == ADSBDecoder::NAME && key == "filterAbove")
+            {
+                ++reads;
+                return above;
+            }
+            if (section == ADSBDecoder::NAME && key == "filterBelow")
+            {
+                ++reads;
+                return below;
+            }
+            return fallback;
+        }
+    } config{bus};
+    GATAS::OwnshipState state;
+    ADSBDecoder decoder{bus, config, state};
+    REQUIRE(2 == config.reads);
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(GATAS::PostConstruct::OK == decoder.postConstruct());
+    decoder.start();
+
+    GATAS::OwnshipPositionInfo fix{};
+    fix.ellipseHeight = 1'000;
+    CHECK_FALSE(decoder.outOfAltitudeRange(fix, 2'200));
+    CHECK(decoder.outOfAltitudeRange(fix, 2'201));
+    CHECK_FALSE(decoder.outOfAltitudeRange(fix, 200));
+    CHECK(decoder.outOfAltitudeRange(fix, 199));
+
+    config.above = 2'000;
+    config.below = 400;
+    bus.receive(GATAS::ConfigUpdatedMsg{config, ADSBDecoder::NAME});
+    REQUIRE(4 == config.reads);
+    CHECK_FALSE(decoder.outOfAltitudeRange(fix, 3'000));
+    CHECK(decoder.outOfAltitudeRange(fix, 3'001));
+    CHECK_FALSE(decoder.outOfAltitudeRange(fix, 600));
+    CHECK(decoder.outOfAltitudeRange(fix, 599));
+}
+
 TEST_CASE("Ownship ADS-B altitude does not enter the Mode S pressure path", "[ownship]")
 {
     etl::message_bus<4> localBus;

@@ -74,6 +74,8 @@ void ADSBDecoder::getConfiguration(const Configuration &config)
     const auto address = aircraft.addressType == GATAS::AddressType::ICAO && !aircraft.groundStation &&
                          aircraft.icaoAddress < 0xffffff ? aircraft.icaoAddress : 0U;
     ownIcao = address;
+    filterAbove = config.valueByPath(1'500, NAME, "filterAbove");
+    filterBelow = config.valueByPath(1'500, NAME, "filterBelow");
 }
 
 void ADSBDecoder::on_receive(const GATAS::ConfigUpdatedMsg &msg)
