@@ -93,6 +93,7 @@ class TestLr2021 : public Lr2021
 {
 public:
     using Lr2021::Lr2021;
+    using Lr2021::initializeRadio;
     using Lr2021::listen;
     using Lr2021::taskHandle;
     using Lr2021::TaskState;
@@ -241,6 +242,55 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(command(0x0105) == std::vector<uint8_t>{1, 5, 0xf3, 1, 0x50, 0, 0, 0, 0xff, 0, 0, 0, 0});
     REQUIRE(std::vector<uint8_t>{2, 0x1a, 0} == command(0x021a));
+}
+
+TEST_CASE("LR2021 drives the configured antenna level for each band")
+{
+    Fixture f;
+    const int level = GENERATE(0, 1);
+    f.config.hardware = "GATAS_DUAL_LR2021";
+    f.config.values = {{"GATAS_DUAL_LR2021/Lr2021_0/antDio", 9},
+                       {"GATAS_DUAL_LR2021/Lr2021_0/ant868Level", level}};
+    TestLr2021 radio(f.bus, f.config, 0, 0);
+    radio.attach(f.spi, f.queue);
+    const uint8_t level868 = level == 0 ? 0x50 : 0x60;
+    const uint8_t level1090 = level == 0 ? 0x60 : 0x50;
+    const auto &slot = CountryRegulations::ADSB_RX_TIMESLOT;
+    const GATAS::RadioParameters adsb{&slot.radioConfig, &slot.rfConfig, slot.rfConfig.baseFrequency, 0};
+
+    radio.configure(parameters, false, 0);
+    REQUIRE_FALSE(radio.hasHalError());
+    CHECK(std::vector<uint8_t>{0x01, 0x12, 9, level868} == command(0x0112));
+    RadioTest::writes.clear();
+    radio.configure(adsb, false, 0);
+    REQUIRE_FALSE(radio.hasHalError());
+    CHECK(std::vector<uint8_t>{0x01, 0x12, 9, level1090} == command(0x0112));
+    RadioTest::writes.clear();
+    radio.configure(adsb, false, 0);
+    CHECK(RadioTest::writes.empty());
+    radio.configure(parameters, true, 26);
+    REQUIRE_FALSE(radio.hasHalError());
+    CHECK(std::vector<uint8_t>{0x01, 0x12, 9, level868} == command(0x0112));
+
+    RadioTest::writes.clear();
+    TestLr2021 otherRadio(f.bus, f.config, 1, 1);
+    otherRadio.attach(f.spi, f.queue);
+    otherRadio.configure(adsb, false, 0);
+    REQUIRE_FALSE(otherRadio.hasHalError());
+    CHECK(0 == commandCount(0x0112));
+}
+
+TEST_CASE("LR2021 rejects invalid antenna switch settings before accessing the radio")
+{
+    Fixture f;
+    const auto [dio, level] = GENERATE(table<int, int>({{9, -1}, {9, 2}, {7, 1}, {12, 1}}));
+    f.config.hardware = "GATAS_DUAL_LR2021";
+    f.config.values = {{"GATAS_DUAL_LR2021/Lr2021_0/antDio", dio},
+                       {"GATAS_DUAL_LR2021/Lr2021_0/ant868Level", level}};
+    TestLr2021 radio(f.bus, f.config, 0, 0);
+    radio.attach(f.spi, f.queue);
+    REQUIRE_FALSE(radio.initializeRadio());
+    CHECK(RadioTest::writes.empty());
 }
 
 TEST_CASE("LR2021 drains complete OOK captures and leaves partial captures for the next completion")
@@ -944,21 +994,21 @@ TEST_CASE("LR2021 board settings use the selected profile while calibration and 
         {"Lr2021_0/irqDio", 5},
         {"Lr2021_0/tcxoVoltage", 6},
         {"Lr2021_0/tcxoStartupUs", 10},
-        {"Lr2021_0/rxSwitchDio", 5},
-        {"Lr2021_0/txSwitchDio", 5},
+        {"Lr2021_0/antDio", 5},
+        {"Lr2021_0/ant868Level", 0},
         {"PICO_2RADIO/Lr2021_0/offset", 999},
         {"PICO_2RADIO/Lr2021_0/txEnabled", 0},
         {"PICO_2RADIO/Lr2021_0/irqDio", 7},
         {"PICO_2RADIO/Lr2021_0/tcxoVoltage", -1},
         {"PICO_2RADIO/Lr2021_0/tcxoStartupUs", 5000},
-        {"PICO_2RADIO/Lr2021_0/rxSwitchDio", 8},
-        {"PICO_2RADIO/Lr2021_0/txSwitchDio", 9},
+        {"PICO_2RADIO/Lr2021_0/antDio", 9},
+        {"PICO_2RADIO/Lr2021_0/ant868Level", 1},
         {"GATAS_DUAL_LR2021/Lr2021_0/tcxoVoltage", 6}};
     f.config.valueReads.clear();
     TestLr2021 radio(f.bus, f.config, 0, 0);
     REQUIRE(250 == radio.offset());
     REQUIRE(radio.supportsTx(GATAS::RadioCapability::Gfsk868));
-    for (const auto key : {"irqDio", "tcxoVoltage", "tcxoStartupUs", "rxSwitchDio", "txSwitchDio"})
+    for (const auto key : {"irqDio", "tcxoVoltage", "tcxoStartupUs", "antDio", "ant868Level"})
     {
         const auto boardPath = std::string("PICO_2RADIO/Lr2021_0/") + key;
         const auto oldPath = std::string("Lr2021_0/") + key;
@@ -966,10 +1016,10 @@ TEST_CASE("LR2021 board settings use the selected profile while calibration and 
         REQUIRE(f.config.valueReads.end() == std::find(f.config.valueReads.begin(), f.config.valueReads.end(), oldPath));
     }
     REQUIRE(-1 == TestLr2021::hardwareValue(f.config, "Lr2021_0", "tcxoVoltage", 99));
-    REQUIRE(8 == TestLr2021::hardwareValue(f.config, "Lr2021_0", "rxSwitchDio", -1));
+    REQUIRE(9 == TestLr2021::hardwareValue(f.config, "Lr2021_0", "antDio", -1));
     f.config.hardware = "GATAS_DUAL_LR2021";
     REQUIRE(6 == TestLr2021::hardwareValue(f.config, "Lr2021_0", "tcxoVoltage", 99));
-    REQUIRE(-1 == TestLr2021::hardwareValue(f.config, "Lr2021_0", "rxSwitchDio", -1));
+    REQUIRE(-1 == TestLr2021::hardwareValue(f.config, "Lr2021_0", "antDio", -1));
 
     f.config.values["Lr2021_0/offset"] = 500;
     f.config.values["Lr2021_0/txEnabled"] = 0;

@@ -23,13 +23,24 @@ bool Lr2021::check(lr20xx_status_t status)
     return true;
 }
 
+bool Lr2021::selectAntenna(bool use1090Antenna)
+{
+    if (antDio == -1)
+    {
+        return true;
+    }
+    const int level = ant868Level ^ static_cast<int>(use1090Antenna);
+    const auto function = level == 0 ? LR20XX_SYSTEM_DIO_FUNC_GPIO_LOW : LR20XX_SYSTEM_DIO_FUNC_GPIO_HIGH;
+    return check(lr20xx_system_set_dio_function(this, static_cast<lr20xx_system_dio_t>(antDio), function,
+                                               LR20XX_SYSTEM_DIO_DRIVE_NONE));
+}
+
 bool Lr2021::initializeRadio()
 {
     const auto validDio = [](int dio)
     { return dio >= 5 && dio <= 11; };
     if (!validDio(irqDio) || tcxoVoltage < -1 || tcxoVoltage > 7 || tcxoStartupUs < 0 || tcxoStartupUs > 100000 ||
-        (rxSwitchDio != -1 && (!validDio(rxSwitchDio) || rxSwitchDio == irqDio)) ||
-        (txSwitchDio != -1 && (!validDio(txSwitchDio) || txSwitchDio == irqDio)))
+        (antDio != -1 && (!validDio(antDio) || antDio == irqDio || (ant868Level != 0 && ant868Level != 1))))
     {
         GATAS_WARN("Invalid LR2021 board configuration");
         return false;
@@ -104,26 +115,10 @@ bool Lr2021::initializeRadio()
         GATAS_WARN("lr20xx_radio_common_set_pa_cfg");
         return false;
     }
-    for (int dio = 5; dio <= 11; ++dio)
+    if (!selectAntenna(false))
     {
-        uint8_t mask = 0;
-        if (dio == rxSwitchDio)
-        {
-            mask |= LR20XX_SYSTEM_DIO_RF_SWITCH_WHEN_RX_LF;
-        }
-        if (dio == txSwitchDio)
-        {
-            mask |= LR20XX_SYSTEM_DIO_RF_SWITCH_WHEN_TX_LF;
-        }
-        if (mask != 0)
-        {
-            if (!check(lr20xx_system_set_dio_function(this, static_cast<lr20xx_system_dio_t>(dio), LR20XX_SYSTEM_DIO_FUNC_RF_SWITCH, LR20XX_SYSTEM_DIO_DRIVE_NONE)) ||
-                !check(lr20xx_system_set_dio_rf_switch_cfg(this, static_cast<lr20xx_system_dio_t>(dio), mask)))
-            {
-                GATAS_WARN("lr20xx_system_set_dio_function");
-                return false;
-            }
-        }
+        GATAS_WARN("LR2021 antenna switch");
+        return false;
     }
     if (!check(lr20xx_system_set_dio_function(this, static_cast<lr20xx_system_dio_t>(irqDio), LR20XX_SYSTEM_DIO_FUNC_IRQ, LR20XX_SYSTEM_DIO_DRIVE_NONE)) ||
         !check(lr20xx_system_set_dio_irq_cfg(this, static_cast<lr20xx_system_dio_t>(irqDio), 0)) ||
@@ -203,6 +198,10 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
     }
     // A partial setup or failed readback must never hit the cached OOK path.
     currentConfiguredModulation = GATAS::Modulation::NONE;
+    if (!selectAntenna(ook))
+    {
+        return;
+    }
     if (!ook && previousOokTiming)
     {
         if (!check(lr20xx_regmem_write_regmem32_mask(this, OOK_TIMING_REGISTER, 0xFF, *previousOokTiming)) ||
