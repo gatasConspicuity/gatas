@@ -12,6 +12,7 @@ class Lr2021 : public AbstractTransceiver
     const int tcxoStartupUs;
     const int antDio;
     const int ant868Level;
+    const int ookBoost;
     uint8_t ookGain;
     uint8_t appliedOokGain = 0;
     static uint8_t readOokGain(const Configuration &config, etl::string_view name);
@@ -81,6 +82,7 @@ public:
           tcxoStartupUs(readHardwareValue(config, NAMES[number], "tcxoStartupUs", 5000)),
           antDio(readHardwareValue(config, NAMES[number], "antDio", -1)),
           ant868Level(readHardwareValue(config, NAMES[number], "ant868Level", -1)),
+          ookBoost(readHardwareValue(config, NAMES[number], "ookBoost", 0)),
           ookGain(readOokGain(config, NAMES[number]))
     {
     }

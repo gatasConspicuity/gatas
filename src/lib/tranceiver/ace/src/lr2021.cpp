@@ -40,6 +40,7 @@ bool Lr2021::initializeRadio()
     const auto validDio = [](int dio)
     { return dio >= 5 && dio <= 11; };
     if (!validDio(irqDio) || tcxoVoltage < -1 || tcxoVoltage > 7 || tcxoStartupUs < 0 || tcxoStartupUs > 100000 ||
+        ookBoost < 0 || ookBoost > LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_7 ||
         (antDio != -1 && (!validDio(antDio) || antDio == irqDio || (ant868Level != 0 && ant868Level != 1))))
     {
         GATAS_WARN("Invalid LR2021 board configuration");
@@ -201,6 +202,15 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
     if (!selectAntenna(ook))
     {
         return;
+    }
+    if (ookBoost != 0)
+    {
+        const auto boost = ook ? static_cast<lr20xx_radio_common_rx_path_boost_mode_t>(ookBoost)
+                               : LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_NONE;
+        if (!check(lr20xx_radio_common_set_rx_path(this, LR20XX_RADIO_COMMON_RX_PATH_LF, boost)))
+        {
+            return;
+        }
     }
     if (!ook && previousOokTiming)
     {

@@ -207,6 +207,7 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
     const GATAS::RadioParameters profile{&slot.radioConfig, &slot.rfConfig, slot.rfConfig.baseFrequency, 0};
     f.radio.configure(profile, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
+    CHECK(0 == commandCount(0x0201));
     REQUIRE(std::vector<uint8_t>{2, 0, 0x40, 0xf8, 0x14, 0x80} == command(0x0200));
     REQUIRE(command(0x0281) == std::vector<uint8_t>{2, 0x81, 0, 0x1e, 0x84, 0x80, 0, 0, 0});
     REQUIRE(command(0x0282) == std::vector<uint8_t>{2, 0x82, 0, 16, 0, 0, 28, 0});
@@ -242,6 +243,28 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(command(0x0105) == std::vector<uint8_t>{1, 5, 0xf3, 1, 0x50, 0, 0, 0, 0xff, 0, 0, 0, 0});
     REQUIRE(std::vector<uint8_t>{2, 0x1a, 0} == command(0x021a));
+}
+
+TEST_CASE("LR2021 applies board RX boost only for ADS-B")
+{
+    Fixture f;
+    f.config.values["PICO_2RADIO/Lr2021_0/ookBoost"] = 7;
+    TestLr2021 radio(f.bus, f.config, 0, 0);
+    radio.attach(f.spi, f.queue);
+    const auto &slot = CountryRegulations::ADSB_RX_TIMESLOT;
+    const GATAS::RadioParameters adsb{&slot.radioConfig, &slot.rfConfig, slot.rfConfig.baseFrequency, 0};
+
+    radio.configure(adsb, false, 0);
+    REQUIRE_FALSE(radio.hasHalError());
+    CHECK(std::vector<uint8_t>{0x02, 0x01, 0, 7} == command(0x0201));
+
+    RadioTest::writes.clear();
+    radio.configure(adsb, false, 0);
+    CHECK(RadioTest::writes.empty());
+
+    radio.configure(parameters, false, 0);
+    REQUIRE_FALSE(radio.hasHalError());
+    CHECK(std::vector<uint8_t>{0x02, 0x01, 0, 0} == command(0x0201));
 }
 
 TEST_CASE("LR2021 drives the configured antenna level for each band")
