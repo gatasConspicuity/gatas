@@ -23,7 +23,7 @@ jobs:
       - name: Install Dependencies
         shell: bash
         run: |
-          sudo apt-get remove --purge gcc-11 gcc-12 gcc-13
+          sudo apt-get update
           sudo apt-get install -y tree git ninja-build cmake gcc-14
 
       - name: Build and Test
