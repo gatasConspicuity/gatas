@@ -49,18 +49,23 @@ public:
     }
 
     /**
-     * Validate if the cache contains icao, if so then update the timestamp
+     * Return true while the entry is inside its fixed ignore interval.
      */
-    bool ifContainsThenUpdate(uint32_t icao, uint32_t usTime)
+    bool contains(uint32_t icao, uint32_t usTime)
     {
         auto it = cache.find(CacheEntry{icao, usTime});
-        if (it != cache.end())
+        if (it == cache.end())
         {
-            it->lastSeen = usTime;
-            return true;
+            return false;
         }
 
-        return false;
+        if (CoreUtils::usToReferenceRaw(it->lastSeen, usTime) <= -EVICT_TIME_US)
+        {
+            cache.erase(it);
+            return false;
+        }
+
+        return true;
     }
 
     bool insert(uint32_t address, uint32_t usTime)
@@ -84,13 +89,25 @@ public:
     {
         constexpr int32_t EVICT_TIME_MINIMUM = 2'000'000;
 
+        for (auto it = cache.begin(); it != cache.end();)
+        {
+            if (CoreUtils::usToReferenceRaw(it->lastSeen, usTime) <= -EVICT_TIME_US)
+            {
+                it = cache.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+
         // Always ensure there is room for new cache entries be reducing evictTime untill there is room again
         auto evictTime = EVICT_TIME_US;
         while ((cache.size() > CLEAR_UP_SIZE) && evictTime > EVICT_TIME_MINIMUM)
         {
             for (auto it = cache.begin(); it != cache.end();)
             {
-                if (-CoreUtils::usToReferenceRaw(it->lastSeen, usTime) > evictTime)
+                if (CoreUtils::usToReferenceRaw(it->lastSeen, usTime) < -evictTime)
                 {
                     it = cache.erase(it);
                 }

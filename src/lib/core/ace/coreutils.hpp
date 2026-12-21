@@ -83,7 +83,7 @@ namespace CoreUtils
     }
 
     /**
-     * Get a timestamp in us aligned on PPS so that for example45000 is at the exact pps
+     * Get a timestamp in us NOT aligned on PPS so that for example45000 is at the exact pps
      * This timestamp monotonically increases from power up
      * this works together with isReached to measure time differences
      * Use this to measure short time differences of less then 71minutes

@@ -362,9 +362,11 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         const lr20xx_radio_ook_pkt_params_t packet{
             16, LR20XX_RADIO_OOK_ADDRESS_FILTERING_DISABLED, LR20XX_RADIO_OOK_HEADER_IMPLICIT,
             static_cast<uint8_t>(config.encodedPacketLength()), LR20XX_RADIO_OOK_CRC_OFF, LR20XX_RADIO_OOK_ENCODING_OFF};
-        // Match SoftRF's detector flags. Encoding is off for both sync and payload.
+        // The DF17 detector consumes the final eight preamble chips and four DF bits. The normal
+        // Mode S detector consumes only the preamble. In either case, payload encoding is disabled.
+        const uint16_t detectorPattern = config.ookDf17Detector ? 0xA902 : config.ookPreamble;
         const lr20xx_radio_ook_rx_detector_t detector{
-            config.ookPreamble, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, true};
+            detectorPattern, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, false};
         if (!check(lr20xx_radio_common_set_pkt_type(this, LR20XX_RADIO_COMMON_PKT_TYPE_OOK)) ||
             !check(lr20xx_radio_ook_set_modulation_params(this, &modulation)) ||
             !check(lr20xx_radio_ook_set_packet_params(this, &packet)) ||
@@ -585,6 +587,10 @@ void Lr2021::receivePacket(uint16_t length, int16_t rssi, etl::optional<uint16_t
         auto data = valid ? static_cast<uint8_t *>(getGlobalPool().alloc(length)) : nullptr;
         if (data == nullptr)
         {
+            if (valid)
+            {
+                ++statistics.rxFrameAllocFailures;
+            }
             if (!discardRxBytes(length))
             {
                 return;

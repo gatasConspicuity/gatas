@@ -179,6 +179,10 @@ public:
         auto itf = cache.find(address);
         if (itf != cache.end())
         {
+            if (itf->second.shouldEvict())
+            {
+                itf->second = AdsbCombinedDataStatus{address, nowSeconds};
+            }
             currentDataStatus = &itf->second;
             currentDataStatus->updateLastSeen(nowSeconds);
             return true;

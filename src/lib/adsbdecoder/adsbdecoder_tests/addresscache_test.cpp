@@ -23,7 +23,8 @@ TEST_CASE("Address Cache entry", "[single-file]")
     REQUIRE(cache.insert(0x123456, 10'000'000) == true);
     REQUIRE(cache.size() == 1);
 
-    REQUIRE(cache.ifContainsThenUpdate(0x123456, 35'000'000) == true);
+    REQUIRE(cache.contains(0x123456, 35'000'000) == true);
+    REQUIRE(cache.contains(0x123456, 40'000'000) == false);
 
     REQUIRE(cache.insert(0x123456, 40'000'000) == true);
     REQUIRE(cache.size() == 1);
@@ -43,12 +44,12 @@ TEST_CASE("Address Cache entry and evict", "[single-file]")
     int i = 0;
     for (i = 0; i < 100; i++)
     {
-        REQUIRE(cache.ifContainsThenUpdate(i, offset + spread * i) == true);
+        REQUIRE(cache.contains(i, offset + spread * i) == false);
     }
 
     // So during cache evict, we end up with 50%
     cache.evictOldEntries(offset + spread * i);    
     REQUIRE(cache.insert(200, offset + spread * 101) == true);
-    REQUIRE(cache.ifContainsThenUpdate(200, offset + spread * 101) == true);
-    REQUIRE(cache.size() > 1);
+    REQUIRE(cache.contains(200, offset + spread * 101) == true);
+    REQUIRE(cache.size() == 1);
 }

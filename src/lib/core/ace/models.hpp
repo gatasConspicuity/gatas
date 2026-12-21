@@ -501,6 +501,7 @@ namespace GATAS
 
         uint8_t rxLengthMultiple; // Required alignment of the received payload in bytes
         uint16_t ookPreamble;     // 16 raw chips for the OOK preamble detector
+        bool ookDf17Detector = false; // Detector consumes the preamble tail and first four DF17 bits
 
         constexpr uint16_t encodedPacketLength() const
         {

@@ -149,6 +149,13 @@ add_executable(${PROJECT_NAME} main.cpp IdleMemory.c lwip_core_lock.c)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../vendor vendorLib)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../lib globalLib)
 
+option(GATAS_DDB "Include the aircraft DDB registration database" ON)
+if(GATAS_DDB)
+  target_compile_definitions(aircrafttracker PUBLIC GATAS_DDB=1)
+else()
+  target_compile_definitions(aircrafttracker PUBLIC GATAS_DDB=0)
+endif()
+
 option(GATAS_MODE_S "Enable LR2021 Mode S classification and pressure monitoring" ON)
 if(GATAS_MODE_S)
   target_compile_definitions(adsbdecoder PRIVATE GATAS_MODE_S=1)

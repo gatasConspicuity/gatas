@@ -84,6 +84,7 @@ void AbstractTransceiver::getData(etl::string_stream &stream, const etl::string_
     }
     stream << ",\"schedulerOnly:b\":" << schedulerOnly;
     stream << ",\"receivedPackets:k\":" << statistics.receivedPackets;
+    stream << ",\"rxFrameAllocFailures:err\":" << statistics.rxFrameAllocFailures;
     stream << ",\"transmittedPackets:k\":" << statistics.transmittedPackets;
     stream << ",\"buzyWaitsTimeout:err\":" << statistics.buzyWaitsTimeout;
     stream << ",\"spiLockTimeouts:err\":" << statistics.spiLockTimeouts;

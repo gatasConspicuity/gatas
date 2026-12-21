@@ -2,6 +2,7 @@
 #include "ace/debug.hpp"
 #include "ace/coreutils.hpp"
 #include "ace/models.hpp"
+#include "ace/measure.hpp"
 
 #include "etl/algorithm.h"
 

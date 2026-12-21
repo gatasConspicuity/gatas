@@ -44,6 +44,7 @@ protected:
     {
         uint16_t deviceErrors = 0;
         uint32_t receivedPackets = 0;
+        uint32_t rxFrameAllocFailures = 0;
         uint32_t transmittedPackets = 0;
         uint32_t buzyWaitsTimeout = 0;
         uint32_t spiLockTimeouts = 0;

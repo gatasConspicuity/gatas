@@ -29,7 +29,10 @@ private:
     struct
     {
         uint32_t totalQueued = 0;
+        // Dispatched frames plus Manchester error-buffer allocation failures equal totalQueued.
+        uint32_t framesDispatched = 0;
         uint32_t queueFull = 0;
+        uint32_t manchesterErrorAllocFailures = 0;
     } statistics;
 
     TaskHandle_t taskHandle;

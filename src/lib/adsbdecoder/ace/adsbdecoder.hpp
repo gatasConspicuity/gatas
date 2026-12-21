@@ -31,6 +31,12 @@ private:
 private:
     struct
     {
+        // Every decoder input ends in exactly one of processed or dropped.
+        uint32_t framesReceived = 0;
+        // Matches RxDataFrameQueue.framesDispatched for transceiver ingress.
+        uint32_t transceiverFramesReceived = 0;
+        uint32_t framesProcessed = 0;
+        uint32_t framesDropped = 0;
         uint32_t nonDf17 = 0;
         uint32_t crcErrors = 0;
         uint32_t correctedFrames = 0;
@@ -75,7 +81,7 @@ private:
 
     void modeSData(etl::string_stream &stream) const;
 
-    AddressCache<MAX_ADDRESS_CACHE_SIZE, 15'000'000> ignoredAirplanes; // A quick cache to store all airplanes that we already know we should not track for up to 30 seconds
+    AddressCache<MAX_ADDRESS_CACHE_SIZE, 30'000'000> ignoredAirplanes; // Recheck filtered aircraft after 30 seconds.
     AdsbDataCollector<MAX_PLANES_TRACKED, 5'000'000> adsbDataCollector;
 
     SemaphoreHandle_t mutex;

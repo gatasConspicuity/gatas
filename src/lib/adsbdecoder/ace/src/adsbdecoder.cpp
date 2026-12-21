@@ -122,6 +122,29 @@ void ADSBDecoder::ownAltitude(int32_t feet)
 
 void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors)
 {
+    ++statistics.framesReceived;
+    statistics.transceiverFramesReceived += msg.ingress == GATAS::TrafficIngress::Transceiver;
+    struct FrameAccounting
+    {
+        uint32_t &processed;
+        uint32_t &dropped;
+        bool completed = false;
+
+        void markProcessed()
+        {
+            ++processed;
+            completed = true;
+        }
+
+        ~FrameAccounting()
+        {
+            if (!completed)
+            {
+                ++dropped;
+            }
+        }
+    } accounting{statistics.framesProcessed, statistics.framesDropped};
+
     const auto *data = msg.frame.get();
     const auto length = msg.lengthBytes;
     if (msg.protocol != GATAS::ConspicuityProtocol::ADSB || data == nullptr ||
@@ -227,6 +250,7 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
         ++(bytes == 7 ? modeS.shortFrames : modeS.longFrames);
         if (df != 17)
         {
+            accounting.markProcessed();
             return;
         }
     }
@@ -289,8 +313,9 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
             return;
         }
         auto usTime = CoreUtils::monotonic();
+        const auto ignoreTime = CoreUtils::timeUs32Raw();
         auto positionTime = CoreUtils::timeUs32();
-        if (ignoredAirplanes.ifContainsThenUpdate(mm.aa, usTime))
+        if (ignoredAirplanes.contains(mm.aa, ignoreTime))
         {
             statistics.totalMsgIgnored += 1;
             return;
@@ -386,7 +411,7 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
             {
                 statistics.totalMsgIgnored += 1;
                 // printf("Ignored  t:%06ld a:%06lX gnsAlt:%ldm gnsAlt:%0.2fft distance:%ld\n", usTime / 1'000'000, current.icao, current.ellipseHeight, current.ellipseHeight * M_TO_FT, fromOwn.distance);
-                if (!ignoredAirplanes.insert(mm.aa, usTime))
+                if (!ignoredAirplanes.insert(mm.aa, ignoreTime))
                 {
                     statistics.ignoredAircraftFull += 1;
                 }
@@ -423,6 +448,7 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
             }
             getBus().receive(GATAS::IngressAircraftPositionMsg{position, current.positionRssiDbm});
         }
+        accounting.markProcessed();
     }
     else
     {
@@ -441,7 +467,7 @@ void ADSBDecoder::on_receive(const GATAS::Every5SecMsg &msg)
     if (auto guard = SemaphoreGuard(10, mutex))
     {
         auto usTime = CoreUtils::monotonic();
-        ignoredAirplanes.evictOldEntries(usTime);
+        ignoredAirplanes.evictOldEntries(CoreUtils::timeUs32Raw());
         adsbDataCollector.evictOldEntries(usTime);
     }
 }
@@ -459,7 +485,11 @@ void ADSBDecoder::getData(etl::string_stream &stream, const etl::string_view pat
         return;
     }
     stream << "{";
-    stream << "\"crcErrors\":" << statistics.crcErrors;
+    stream << "\"framesReceived:k\":" << statistics.framesReceived;
+    stream << ",\"transceiverFramesReceived:k\":" << statistics.transceiverFramesReceived;
+    stream << ",\"framesProcessed:k\":" << statistics.framesProcessed;
+    stream << ",\"framesDropped:k\":" << statistics.framesDropped;
+    stream << ",\"crcErrors\":" << statistics.crcErrors;
     stream << ",\"nonDf17\":" << statistics.nonDf17;
     stream << ",\"correctedFrames\":" << statistics.correctedFrames;
     stream << ",\"adsbDataCollectorSize\":" << adsbDataCollector.size();

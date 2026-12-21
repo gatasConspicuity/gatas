@@ -3,7 +3,14 @@
 #include "ace/coreutils.hpp"
 #include "ace/constants.hpp"
 #include "ace/models.hpp"
+#include "ace/measure.hpp"
+
+#ifndef GATAS_DDB
+#define GATAS_DDB 1
+#endif
+#if GATAS_DDB
 #include "ace/ddb.hpp"
+#endif
 
 #include "aircraftpathpredictor.hpp"
 
@@ -56,9 +63,13 @@ private:
     etl::unordered_map<GATAS::AircraftAddress, TrackerEntry, SIZE> trackedAircraft;
     // The predictor can be smaller than trackedAircraft and will keep the N closest tracks.
     AircraftPathPredictor<MAX_PREDICTED_AIRCRAFT> pathPredictor;
+#if GATAS_DDB
     DDB ddb;
+#endif
     uint32_t adaptiveRadius;
+#if GATAS_DDB
     bool ddbLookupsEnabledFlag;
+#endif
     bool prefixEnabledFlag;
     bool showSquawkFlag;
 
@@ -154,7 +165,9 @@ private:
 public:
     TrackerData()
         : adaptiveRadius(75000),
+#if GATAS_DDB
           ddbLookupsEnabledFlag(false),
+#endif
           prefixEnabledFlag(false),
           showSquawkFlag(false)
     {
@@ -239,7 +252,11 @@ public:
 
     void ddbEnabled(bool enabled)
     {
+#if GATAS_DDB
         ddbLookupsEnabledFlag = enabled;
+#else
+        (void)enabled;
+#endif
     }
 
     void prefixEnabled(bool enabled)
@@ -361,9 +378,15 @@ public:
 private:
     void storePosition(TrackerEntry &entry, GATAS::AircraftPositionInfo &position)
     {
-        if (ddbLookupsEnabledFlag || showSquawkFlag || prefixEnabledFlag)
+        if (
+#if GATAS_DDB
+            ddbLookupsEnabledFlag ||
+#endif
+            showSquawkFlag || prefixEnabledFlag)
         {
+#if GATAS_DDB
             assignCallsignFromDDB(position);
+#endif
             assignSquawkCallsign(position);
             assignProtocolPrefix(position);
         }
@@ -377,6 +400,7 @@ public:
      * Assign a callsign from DDB if the callsign field is empty
      * @param position
      */
+#if GATAS_DDB
     void assignCallsignFromDDB(GATAS::AircraftPositionInfo &position)
     {
         if (ddbLookupsEnabledFlag && position.callSign.empty())
@@ -388,6 +412,7 @@ public:
             }
         }
     }
+#endif
 
     void assignProtocolPrefix(GATAS::AircraftPositionInfo &position)
     {
