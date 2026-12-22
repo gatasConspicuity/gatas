@@ -390,8 +390,9 @@ void AbstractTransceiver::radioTask(void *arg)
                 continue;
             }
 
-            // GPS and TX permission are checked at enqueue. The three-entry queue may
-            // drain after fix loss, TX disable or a slot change, including after recovery.
+            // GPS and TX permission are checked at enqueue. Keep accepted packets simple:
+            // this three-entry queue drains in under a second, so it may finish after fix
+            // loss, TX disable or a slot change, including after recovery.
             if (TxPacket txPacket; txQueue.pop(txPacket))
             {
                 statistics.txConfigureStarted += 1;

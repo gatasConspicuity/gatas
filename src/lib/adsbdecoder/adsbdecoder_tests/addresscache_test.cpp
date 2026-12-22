@@ -30,6 +30,22 @@ TEST_CASE("Address Cache entry", "[single-file]")
     REQUIRE(cache.size() == 1);
 }
 
+TEST_CASE("Repeated cache hits do not extend the ignore interval")
+{
+    AddressCache<100, 30'000'000> cache;
+    constexpr uint32_t address = 0x123456;
+    constexpr uint32_t start = UINT32_MAX - 10'000'000;
+    REQUIRE(cache.insert(address, start));
+
+    for (uint32_t seconds = 1; seconds < 30; ++seconds)
+    {
+        REQUIRE(cache.contains(address, start + seconds * 1'000'000));
+    }
+
+    REQUIRE_FALSE(cache.contains(address, start + 30'000'000));
+    REQUIRE(cache.size() == 0);
+}
+
 TEST_CASE("Address Cache entry and evict", "[single-file]")
 {
     auto offset = 100'000'000;

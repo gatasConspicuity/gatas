@@ -201,6 +201,22 @@ TEST_CASE("Ownship ADS-B altitude does not enter the Mode S pressure path", "[ow
     time_us_64_SET(before);
 }
 
+TEST_CASE("GNSS position type codes use 25-foot Q-bit altitude encoding")
+{
+    mode_s_t state{};
+    mode_s_init(&state);
+    const uint8_t typeCode = GENERATE(20, 21, 22);
+    // The Q-bit altitude field 0x178 encodes N=184, or 3,600 feet.
+    uint8_t frame[]{0x8d, 0x40, 0x7a, 0x05, 0, 0x17, 0x83, 0x12,
+                    0xd6, 0xee, 0xfa, 0, 0, 0};
+    frame[4] = typeCode << 3;
+    mode_s_msg message{};
+    mode_s_decode_phase1(&state, &message, frame, false);
+    mode_s_decode_phase2(&state, &message);
+    CHECK(message.metype == typeCode);
+    CHECK(message.altitude == 3'600);
+}
+
 auto ownship = []()
 {
     GATAS::OwnshipPositionInfo position{};
@@ -528,6 +544,103 @@ TEST_CASE("ADSB decoder accepts complete DF17 frames from the radio bus")
     REQUIRE(decoder.adsbDataCollector.size() == 0);
     send(GATAS::ConspicuityProtocol::ADSB, sizeof(sample));
     REQUIRE(decoder.adsbDataCollector.size() == 1);
+}
+
+TEST_CASE("Filtered aircraft are reconsidered after the ignore interval")
+{
+    const int scenario = GENERATE(0, 1, 2);
+    const bool altitudeFilter = scenario == 1;
+    etl::message_bus<4> localBus;
+    MockConfig config{localBus};
+    GATAS::OwnshipState state;
+    state.init(CoreUtils::sharedSpinLock());
+    ADSBDecoder decoder{localBus, config, state};
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(decoder.postConstruct() == GATAS::PostConstruct::OK);
+    decoder.start();
+    Test observer{localBus};
+    auto location = ownship;
+    location.lat = scenario == 2 ? 0.0f : 52.1f;
+    location.lon = scenario == 2 ? 0.0f : 4.8f;
+    location.ellipseHeight = altitudeFilter ? 0 : 1'097;
+    state.location.store(location);
+    decoder.filterAbove = altitudeFilter ? 100 : 50'000;
+    decoder.filterBelow = 50'000;
+    decoder.on_receive(GATAS::AdapativeRadiusMsg{scenario == 0 ? 1U : 1'000'000U});
+
+    uint8_t odd[14], even[14], velocity[14];
+    CoreUtils::hexStrToByteArray("8d407a055817867d1ce5ecbe8fdd", odd);
+    CoreUtils::hexStrToByteArray("8d407a0558178312d6eefaca54eb", even);
+    CoreUtils::hexStrToByteArray("8d407a059908e102980c93715499", velocity);
+    const auto previousTime = time_us_64();
+    time_us_64_SET(100'000'000);
+    sendDump1090Frame(localBus, velocity);
+    sendDump1090Frame(localBus, odd);
+    sendDump1090Frame(localBus, even);
+    REQUIRE_FALSE(observer.received);
+    REQUIRE(decoder.ignoredAirplanes.size() == 1);
+
+    decoder.filterAbove = 50'000;
+    decoder.on_receive(GATAS::AdapativeRadiusMsg{1'000'000});
+    if (scenario == 2)
+    {
+        location.lat = 52.1f;
+        location.lon = 4.8f;
+        state.location.store(location);
+    }
+    for (uint32_t seconds = 1; seconds < 30; ++seconds)
+    {
+        time_us_64_SET(100'000'000 + seconds * 1'000'000);
+        sendDump1090Frame(localBus, velocity);
+        REQUIRE_FALSE(observer.received);
+    }
+    time_us_64_SET(130'000'000);
+    sendDump1090Frame(localBus, velocity);
+    sendDump1090Frame(localBus, odd);
+    sendDump1090Frame(localBus, even);
+    CHECK(observer.received);
+    CHECK(decoder.ignoredAirplanes.size() == 0);
+    time_us_64_SET(previousTime);
+}
+
+TEST_CASE("Old CPR position remains usable after unrelated updates")
+{
+    const bool oddFirst = GENERATE(false, true);
+    etl::message_bus<4> localBus;
+    MockConfig config{localBus};
+    GATAS::OwnshipState state;
+    state.init(CoreUtils::sharedSpinLock());
+    ADSBDecoder decoder{localBus, config, state};
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(decoder.postConstruct() == GATAS::PostConstruct::OK);
+    decoder.start();
+    Test observer{localBus};
+    auto location = ownship;
+    location.lat = 52.1f;
+    location.lon = 4.8f;
+    location.ellipseHeight = 1'097;
+    state.location.store(location);
+    decoder.filterAbove = 50'000;
+    decoder.filterBelow = 50'000;
+    decoder.on_receive(GATAS::AdapativeRadiusMsg{1'000'000});
+
+    uint8_t odd[14], even[14], velocity[14];
+    CoreUtils::hexStrToByteArray("8d407a055817867d1ce5ecbe8fdd", odd);
+    CoreUtils::hexStrToByteArray("8d407a0558178312d6eefaca54eb", even);
+    CoreUtils::hexStrToByteArray("8d407a059908e102980c93715499", velocity);
+    const auto previousTime = time_us_64();
+    time_us_64_SET(100'000'000);
+    sendDump1090Frame(localBus, oddFirst ? odd : even);
+    for (uint32_t seconds = 5; seconds <= 60; seconds += 5)
+    {
+        time_us_64_SET(100'000'000 + seconds * 1'000'000);
+        sendDump1090Frame(localBus, velocity);
+        decoder.on_receive(GATAS::Every5SecMsg{});
+    }
+    REQUIRE_FALSE(observer.received);
+    sendDump1090Frame(localBus, oddFirst ? even : odd);
+    CHECK(observer.received);
+    time_us_64_SET(previousTime);
 }
 
 TEST_CASE("ADSB decoder separates other formats from DF17 CRC failures after correction")

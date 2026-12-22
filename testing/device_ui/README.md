@@ -28,7 +28,13 @@ Run one area:
 OPENACE_DEVICE_URL=http://192.168.178.227 .venv/bin/pytest tests/test_gatas_connect.py
 OPENACE_DEVICE_URL=http://192.168.178.227 .venv/bin/pytest tests/test_foreflight_discovery.py
 OPENACE_DEVICE_URL=http://192.168.178.227 .venv/bin/pytest tests/test_flash_persistence.py
+OPENACE_DEVICE_URL=http://192.168.178.227 .venv/bin/pytest tests/test_config_read_slowdown.py
 ```
+
+The configuration slowdown test is read-only. It starts synchronized bursts of
+full configuration reads, checks that the responses remain intact, verifies
+HTTP 429 with `Retry-After: 1` for overlapping reads, then confirms a later
+read succeeds.
 
 Inspect the device's outgoing Bluetooth COBS stream (use the device's Bluetooth
 address, or its CoreBluetooth UUID on macOS):

@@ -138,3 +138,43 @@ TEST_CASE("RX configuration changes require a successful pause", "[pause][config
     REQUIRE(receiver.slotReceive[ogn] == (pauseSucceeds ? 0 : 7));
     REQUIRE(xTaskNotifyulValue == RadioTunerRx::UNBLOCK);
 }
+
+TEST_CASE("TX retry preserves earlier deadlines and honors each HDR window", "[timing]")
+{
+    ResetMocks reset;
+    CoreUtils::init();
+    time_us_Value = 0;
+    CoreUtils::setPPS(0);
+    etl::message_bus<4> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    ownship.init(CoreUtils::sharedSpinLock());
+    RadioTunerTx transmitter(bus, config, ownship);
+    const auto slots = CountryRegulations::getProtocolTxTimings(
+        CountryRegulations::Zone::ZONE1, GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR);
+    REQUIRE(slots.size() == 2);
+
+    const auto index = GENERATE(0, 1);
+    const auto insideWindow = GENERATE(false, true);
+    const uint32_t milliseconds = insideWindow ? (index == 0 ? 500 : 250) : (index == 0 ? 250 : 500);
+    time_us_Value = milliseconds * 1000;
+    const uint32_t now = CoreUtils::timeUs32();
+    transmitter.protocolTxEvents.push_back({&slots[index], now});
+    transmitter.protocolTxEvents.push_back({&slots[1 - index], now + 20'000});
+    notifications[0] = 0;
+    notificationCount = 1;
+    notificationIndex = 0;
+    mockTaskNotifyWaitHook = deliverNotifications;
+
+    REQUIRE_THROWS_AS(transmitter.radioTuneTask(), StopWorker);
+    CHECK(resumedDelay == TASK_DELAY_MS(20));
+    CHECK(transmitter.protocolTxEvents[1].atTime == now + 20'000);
+    if (insideWindow)
+    {
+        CHECK(transmitter.protocolTxEvents[0].atTime != now + 50'000);
+    }
+    else
+    {
+        CHECK(transmitter.protocolTxEvents[0].atTime == now + 50'000);
+    }
+}
