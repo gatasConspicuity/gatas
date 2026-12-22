@@ -201,20 +201,27 @@ TEST_CASE("Ownship ADS-B altitude does not enter the Mode S pressure path", "[ow
     time_us_64_SET(before);
 }
 
-TEST_CASE("GNSS position type codes use 25-foot Q-bit altitude encoding")
+TEST_CASE("GNSS position type codes use the Q-bit altitude encoding")
 {
     mode_s_t state{};
     mode_s_init(&state);
-    const uint8_t typeCode = GENERATE(20, 21, 22);
-    // The Q-bit altitude field 0x178 encodes N=184, or 3,600 feet.
-    uint8_t frame[]{0x8d, 0x40, 0x7a, 0x05, 0, 0x17, 0x83, 0x12,
-                    0xd6, 0xee, 0xfa, 0, 0, 0};
-    frame[4] = typeCode << 3;
-    mode_s_msg message{};
-    mode_s_decode_phase1(&state, &message, frame, false);
-    mode_s_decode_phase2(&state, &message);
-    CHECK(message.metype == typeCode);
-    CHECK(message.altitude == 3'600);
+    const uint8_t frames[][14] = {
+        {0x8d, 0x40, 0x7a, 0x05, 0xa0, 0x17, 0x83, 0x12, 0xd6, 0xee, 0xfa, 0xbe, 0xb3, 0x86},
+        {0x8d, 0x40, 0x7a, 0x05, 0xa8, 0x17, 0x83, 0x12, 0xd6, 0xee, 0xfa, 0x5d, 0x40, 0x13},
+        {0x8d, 0x40, 0x7a, 0x05, 0xb0, 0x17, 0x83, 0x12, 0xd6, 0xee, 0xfa, 0x86, 0xa0, 0xa5},
+    };
+    const uint8_t typeCodes[]{20, 21, 22};
+
+    for (size_t i = 0; i < 3; ++i)
+    {
+        mode_s_msg message{};
+        mode_s_decode_phase1(&state, &message, frames[i]);
+        REQUIRE(message.crcok);
+        mode_s_decode_phase2(&state, &message);
+        CHECK(message.metype == typeCodes[i]);
+        CHECK(message.altitude == 3'600);
+        CHECK(message.unit == MODE_S_UNIT_FEET);
+    }
 }
 
 auto ownship = []()
@@ -861,10 +868,16 @@ TEST_CASE("ADS-B pressure altitude expires five seconds after the last valid bar
     }
 
     time_us_Value += 5'000'000;
-    send("8d407a05a0178312d6eefabeb386"); // GNSS height, 3,600 ft
-    REQUIRE(receiver.received);
-    CHECK(1097 == receiver.position.ellipseHeight);
-    CHECK(0 == receiver.position.pressureAlt);
+    for (const auto *frame : {
+             "8d407a05a0178312d6eefabeb386", // TC20, GNSS height 3,600 ft
+             "8d407a05a8178312d6eefa5d4013", // TC21, GNSS height 3,600 ft
+             "8d407a05b0178312d6eefa86a0a5"}) // TC22, GNSS height 3,600 ft
+    {
+        send(frame);
+        REQUIRE(receiver.received);
+        CHECK(1097 == receiver.position.ellipseHeight);
+        CHECK(0 == receiver.position.pressureAlt);
+    }
 
     ++time_us_Value;
     send("8d407a0558000312d6eefad6e8ef"); // Unavailable barometric altitude
