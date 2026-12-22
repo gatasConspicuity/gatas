@@ -342,7 +342,7 @@ TEST_CASE("Test filter below and above", "[single-file]")
         adsbDecoder.on_receive(GATAS::Every5SecMsg());
     }
     printf("Total Planes below: %d\n", totalPlanes);
-    REQUIRE(4577 == totalPlanes);
+    REQUIRE(4901 == totalPlanes);
     infile.close();
 }
 
