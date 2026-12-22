@@ -239,7 +239,6 @@ auto ownship = []()
 }();
 
 
-// This test needs a bit more validation
 TEST_CASE("Test filter below and above", "[single-file]")
 {
     etl::message_bus<4> bus;
@@ -295,9 +294,10 @@ TEST_CASE("Test filter below and above", "[single-file]")
     // Test Filtering planes above me
     infile.clear();                 // clear fail and eof bits
     infile.seekg(0, std::ios::beg); // back to the start!
+    adsbDecoder.postConstruct();    // Start both filtered replays with an empty cache.
     adsbDecoder.filterAbove = 1000;
     adsbDecoder.filterBelow = 1000;
-    ownship.ellipseHeight = lowestPlane - adsbDecoder.filterAbove;
+    ownship.ellipseHeight = lowestPlane - adsbDecoder.filterAbove + 1000;
     ownshipState.location.store(ownship);
 
     get_absolute_timeValue += 10000000;
@@ -309,11 +309,14 @@ TEST_CASE("Test filter below and above", "[single-file]")
         sendDump1090Frame(bus, data);
         if (test.received)
         {
+            REQUIRE(test.position.ellipseHeight >= ownship.ellipseHeight - adsbDecoder.filterBelow);
+            REQUIRE(test.position.ellipseHeight <= ownship.ellipseHeight + adsbDecoder.filterAbove);
             totalPlanes += 1;
         }
+        adsbDecoder.on_receive(GATAS::Every5SecMsg());
     }
     printf("Total Planes above: %d\n", totalPlanes);
-    REQUIRE(totalPlanes == 4);
+    REQUIRE(totalPlanes == 17);
 
     // Test Filtering planes below me
     infile.clear();                 // clear fail and eof bits
