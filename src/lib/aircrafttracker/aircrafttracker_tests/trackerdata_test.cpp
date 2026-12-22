@@ -47,13 +47,13 @@ TEST_CASE("AircraftTracker diagnostics contain one comma-separated row per aircr
     MockConfig config{bus};
     GATAS::OwnshipState ownshipState;
     ownshipState.init(CoreUtils::sharedSpinLock());
+    time_us_Value = 1'000'000;
     auto ownship = makeOwnship();
     ownship.ellipseHeight = 1047;
+    ownship.timestamp = CoreUtils::timeUs32();
     ownshipState.location.store(ownship);
     AircraftTracker tracker{bus, config, ownshipState};
     tracker.trackedAircraftMutex = xSemaphoreCreateMutex();
-    time_us_Value = 0;
-
     auto diagnostics = [&]()
     {
         etl::string<4096> output;
@@ -95,45 +95,80 @@ TEST_CASE("AircraftTracker diagnostics contain one comma-separated row per aircr
 
     // FLARM has no reported pressure: resolve the +100 m height difference
     // against the ownship pressure reference, just as the GDL90 output does.
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
-                                         {1013.25f, GATAS::PressureSource::PressureSensor});
+    ownshipState.updateBarometricPressure(1013.25f, GATAS::PressureSource::SensorInternal);
     const auto withPressure = diagnostics();
     REQUIRE(withPressure.find("\"ownshipPressureSource\":\"Sensor\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"000012,Flarm,1500,100\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"123ABC,ADSB,42,-100\"") != etl::string<4096>::npos);
     REQUIRE(withPressure.find("\"ABC123,OGN,0,0\"") != etl::string<4096>::npos);
 
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
-                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::PressureSensor});
+    ownshipState.updateBarometricPressure(GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::SensorInternal);
     const auto noPressure = diagnostics();
     REQUIRE(noPressure.find("\"000012,Flarm,1500,\"") != etl::string<4096>::npos);
     REQUIRE(noPressure.find("\"ownshipPressureSource\":\"None\"") != etl::string<4096>::npos);
 
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
-                                         {1013.25f, GATAS::PressureSource::Calculated});
+    ownshipState.updateBarometricPressure(1013.25f, GATAS::PressureSource::CalculatedExternal);
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Server\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
-                                         {1013.25f, GATAS::PressureSource::PressureSensor});
+    ownshipState.updateBarometricPressure(1013.25f, GATAS::PressureSource::SensorExternal);
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Mobile\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
-                                         {1013.25f, GATAS::PressureSource::PressureSensor});
+    ownshipState.updateBarometricPressure(1013.25f, GATAS::PressureSource::SensorInternal);
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Sensor\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal,
-                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::PressureSensor});
-    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Mobile\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
-                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::PressureSensor});
+    ownshipState.updateBarometricPressure(GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::SensorExternal);
+    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Sensor\"") != etl::string<4096>::npos);
+    ownshipState.updateBarometricPressure(GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::SensorInternal);
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Server\"") != etl::string<4096>::npos);
-    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External,
-                                         {GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::Calculated});
+    ownshipState.updateBarometricPressure(GATAS::INVALID_PRESSSURE_HPA, GATAS::PressureSource::CalculatedExternal);
     REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"None\"") != etl::string<4096>::npos);
-    ownshipState.selectTransponder(0x502cd1);
-    const auto before = time_us_64();
-    ownshipState.reportTransponderAltitude(0x502cd1, 2000, false);
-    time_us_64_SET(before + 250'000);
-    ownshipState.reportTransponderAltitude(0x502cd1, 2000, false);
-    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"Own transponder\"") != etl::string<4096>::npos);
-    time_us_64_SET(before);
+    ownshipState.setPressureOffset(25.0f, GATAS::PressureSource::ADSBDerived);
+    REQUIRE(diagnostics().find("\"ownshipPressureSource\":\"ADS-B derived\"") != etl::string<4096>::npos);
+}
+
+TEST_CASE("Nearby pressure uses only the closest qualifying pair", "[pressure]")
+{
+    time_us_Value = 1'000'000;
+    auto ownship = makeOwnship();
+    ownship.timestamp = CoreUtils::timeUs32();
+    TrackerData<32, 10, 6> tracker;
+
+    GATAS::AircraftPositionInfo position;
+    position.timestamp = ownship.timestamp;
+    position.address = 1;
+    position.lon = 0.001f;
+    position.distanceFromOwn = 110;
+    position.protocol = GATAS::ConspicuityProtocol::ADSB;
+    position.ingress = GATAS::TrafficIngress::Transceiver;
+    position.adsbPressureOffset = 0;
+    REQUIRE(tracker.insert(position));
+    CHECK_FALSE(tracker.nearbyPressureOffset(ownship));
+
+    position.address = 2;
+    position.lon = 0.002f;
+    position.adsbPressureOffset = 50;
+    REQUIRE(tracker.insert(position));
+    position.address = 3;
+    position.lon = 0.003f;
+    position.adsbPressureOffset = 10;
+    REQUIRE(tracker.insert(position));
+    CHECK_FALSE(tracker.nearbyPressureOffset(ownship));
+
+    position.address = 2;
+    position.lon = 0.002f;
+    position.ingress = GATAS::TrafficIngress::Dump1090;
+    REQUIRE(tracker.insert(position));
+    REQUIRE(tracker.nearbyPressureOffset(ownship));
+    CHECK(5.0f == *tracker.nearbyPressureOffset(ownship));
+
+    position.ingress = GATAS::TrafficIngress::Transceiver;
+    position.adsbPressureOffset = 100;
+    position.lon = 0.0f;
+    position.ellipseHeight = 915;
+    REQUIRE(tracker.insert(position));
+    CHECK(5.0f == *tracker.nearbyPressureOffset(ownship));
+
+    time_us_Value += 10'000'000;
+    ownship.timestamp = CoreUtils::timeUs32();
+    CHECK_FALSE(tracker.nearbyPressureOffset(ownship));
+    time_us_Value = 0;
 }
 
 TEST_CASE("TrackerData filters expired output before maintenance including clock wrap", "[expiry]")
@@ -577,14 +612,14 @@ TEST_CASE("TrackerData Insert many and re-calculate adaptiveRadius ", "[single-f
         // Check radious decreased
         REQUIRE(trackedAircraft.radius() < radius);
 
-        SECTION("Keep calling to max radius size should increase to ADAPTIVE_RADIUS_MAX")
+        SECTION("Keep calling to max radius size should increase to GATAS::ADAPTIVE_RADIUS_MAX")
         {
             time_us_Value = 12'000'000;
-            for (i = 0; i < 100; i++)
+            for (i = 0; i < 1000 && trackedAircraft.radius() < GATAS::ADAPTIVE_RADIUS_MAX; i++)
             {
                 trackedAircraft.maintenance();
             }
-            REQUIRE(trackedAircraft.radius() == trackedAircraft.ADAPTIVE_RADIUS_MAX);
+            REQUIRE(trackedAircraft.radius() == GATAS::ADAPTIVE_RADIUS_MAX);
         }
     }
 }

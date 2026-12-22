@@ -44,7 +44,10 @@ void RxDataFrameQueue::getData(etl::string_stream &stream, const etl::string_vie
     (void)path;
     stream << "{";
     stream << "\"totalQueued:k\":\"" << statistics.totalQueued << "\",";
-    stream << "\"queueFull:err\":\"" << statistics.queueFull << "\"";
+    stream << "\"framesDispatched:k\":\"" << statistics.framesDispatched << "\",";
+    stream << "\"queueDepth:k\":\"" << dataQueue.size() << "\",";
+    stream << "\"queueFull:err\":\"" << statistics.queueFull << "\",";
+    stream << "\"manchesterErrorAllocFailures:err\":\"" << statistics.manchesterErrorAllocFailures << "\"";
     stream << "}";
 }
 
@@ -94,6 +97,21 @@ void RxDataFrameQueue::radioQueueTask(void *arg)
                     }
                 }
 
+                if (rxFrame.config->ookDf17Detector)
+                {
+                    // The LR2021 detector consumed the known DF bits 1000. Restore them and
+                    // shift the captured remainder back to a byte-aligned 112-bit Mode S frame.
+                    for (size_t i = byteLength - 1; i > 0; --i)
+                    {
+                        msg.frame.get()[i] = static_cast<uint8_t>((msg.frame.get()[i - 1] << 4) |
+                                                                  (msg.frame.get()[i] >> 4));
+                        msg.error.get()[i] = static_cast<uint8_t>((msg.error.get()[i - 1] << 4) |
+                                                                  (msg.error.get()[i] >> 4));
+                    }
+                    msg.frame.get()[0] = static_cast<uint8_t>(0x80 | (msg.frame.get()[0] >> 4));
+                    msg.error.get()[0] = static_cast<uint8_t>(msg.error.get()[0] >> 4);
+                }
+
                 // Handle multi protocol situations
                 // auto ds = classifyCombinedFrame(*rxFrame.config, msg.frame32(), rxFrame.length );
                 // if (GATAS::radioProtocolIndex(ds.protocol) < GATAS::RADIO_PROTOCOLS.size())
@@ -113,6 +131,11 @@ void RxDataFrameQueue::radioQueueTask(void *arg)
                 // }
 
                 getBus().receive(msg);
+                ++statistics.framesDispatched;
+            }
+            else
+            {
+                ++statistics.manchesterErrorAllocFailures;
             }
         }
         else
@@ -124,6 +147,7 @@ void RxDataFrameQueue::radioQueueTask(void *arg)
                 rxFrame.frequency,
                 rxFrame.config->protocol(),
                 rxFrame.rssidBm});
+            ++statistics.framesDispatched;
         }
     }
 }

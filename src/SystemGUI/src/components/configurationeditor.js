@@ -31,6 +31,8 @@ class ConfigurationEditor extends El {
   }
 
   _selectEditor(editor) {
+    const text = editor === "hardware" ? this.state.hardwareText : this.state.softwareText;
+    this.shadowRoot.querySelector("#configuration-editor-text").value = text;
     this.state.activeEditor = editor;
   }
 

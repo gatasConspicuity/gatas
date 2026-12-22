@@ -151,8 +151,7 @@ void Bmp280::on_receive(const GATAS::Every1SecMsg &msg)
         pressure = compensate_pressure(pressure);
 
         statistics.lastPressurehPa = (pressure + compensation) / 100.0f;
-        const GATAS::BarometricPressure sample{statistics.lastPressurehPa, GATAS::PressureSource::PressureSensor};
-        ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal, sample);
+        ownshipState.updateBarometricPressure(statistics.lastPressurehPa, GATAS::PressureSource::SensorInternal);
         getBus().receive(GATAS::BarometricPressureMsg{});
     }
 }

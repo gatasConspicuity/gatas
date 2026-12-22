@@ -506,8 +506,10 @@ class ADSBDecoderConfig extends ModuleConfig {
 customElements.define("adsbdecoder-config", ADSBDecoderConfig);
 
 class Bmp280Config extends ModuleConfig {
+  static moduleName = "Bmp280";
+
   created() {
-    this._initForm(store.getModuleData("Bmp280"));
+    this._initForm(store.getModuleData(this.constructor.moduleName));
   }
 
   mounted() {
@@ -532,14 +534,14 @@ class Bmp280Config extends ModuleConfig {
       ])
       .onSuccess((event) => {
         const data = this._getFormData();
-        store.updateModuleData("Bmp280", { ...this.copyOfData, ...data }).then(() => {
+        store.updateModuleData(this.constructor.moduleName, { ...this.copyOfData, ...data }).then(() => {
           this.close();
         });
       });
   }
 
   _setFormData(data) {
-    this.$refs.compensation.value = data.compensation;
+    this.$refs.compensation.value = data.compensation ?? 0;
   }
 
   _getFormData() {
@@ -550,17 +552,16 @@ class Bmp280Config extends ModuleConfig {
 
   render(html) {
     return html`
-      <h4>Configuration of the Bmp280 pressure sensor</h4>
-      <p>This module reads the Bmp280 pressure sensor and makes the data available to other modules that require them.</p>
+      <h4>${this.constructor.moduleName} pressure sensor</h4>
 
       <form ref="form" autocomplete="off" novalidate="novalidate">
         <div class="page-section app-grid app-grid--2">
           <label for="compensation">
-            Compensation:
-            <input type="text" id="compensation" ref="compensation" placeholder="0" } />
+            Pressure offset (Pa)
+            <input type="text" id="compensation" ref="compensation" placeholder="0" />
           </label>
         </div>
-        <div class="notice">Compensation allows you to add an offset to the measured pressure for more accurate readings.</div>
+        <div class="notice">Enter a whole number from −500 to 500 Pa. An offset of 50 Pa raises the reading by 0.50 hPa.</div>
 
         ${this.buttonArray(html)}
       </form>
@@ -569,6 +570,12 @@ class Bmp280Config extends ModuleConfig {
 }
 
 customElements.define("bmp280-config", Bmp280Config);
+
+class Bmp580Config extends Bmp280Config {
+  static moduleName = "Bmp580";
+}
+
+customElements.define("bmp580-config", Bmp580Config);
 
 class GDLoverUDPConfig extends ModuleConfig {
   created() {

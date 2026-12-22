@@ -236,8 +236,10 @@ void GatasConnect::sendOwnshipPosition()
         return;
     }
 
+
+    const auto altitude = ownshipState.getPressureAltitude(true);
     const size_t written = BinaryMessages::serializeOwnshipPositionV3(
-        cobsPayload, ownshipFrameSize, ownshipSnap, ownshipState.sensorPressureAltitude());
+        cobsPayload, ownshipFrameSize, ownshipSnap, altitude);
     if (written == 0)
     {
         GATAS_WARN("GatasConnect: failed to encode ownship request payload");

@@ -84,6 +84,7 @@ void AbstractTransceiver::getData(etl::string_stream &stream, const etl::string_
     }
     stream << ",\"schedulerOnly:b\":" << schedulerOnly;
     stream << ",\"receivedPackets:k\":" << statistics.receivedPackets;
+    stream << ",\"rxFrameAllocFailures:err\":" << statistics.rxFrameAllocFailures;
     stream << ",\"transmittedPackets:k\":" << statistics.transmittedPackets;
     stream << ",\"buzyWaitsTimeout:err\":" << statistics.buzyWaitsTimeout;
     stream << ",\"spiLockTimeouts:err\":" << statistics.spiLockTimeouts;
@@ -96,10 +97,10 @@ void AbstractTransceiver::getData(etl::string_stream &stream, const etl::string_
     if (radioVersion)
     {
         stream << ",\"revision\":\"" << (radioVersion >> 8) << "." << (radioVersion & 255) << "\"";
-        stream << ",\"rxDoneIrqs\":" << rxDoneIrqs.load();
-        stream << ",\"fifoOverruns\":" << fifoOverruns.load();
-        stream << ",\"partialFifo\":" << partialFifo.load();
-        stream << ",\"rearmFailures\":" << rearmFailures.load();
+        stream << ",\"rxDoneIrqs\":" << rxDoneIrqs;
+        stream << ",\"fifoOverruns\":" << fifoOverruns;
+        stream << ",\"partialFifo\":" << partialFifo;
+        stream << ",\"rearmFailures\":" << rearmFailures;
     }
     stream << ",\"rxTimeout:k\":" << statistics.rxTimeout;
     stream << ",\"unexpectedTimeout:err\":" << statistics.unexpectedTimeout;
@@ -389,8 +390,9 @@ void AbstractTransceiver::radioTask(void *arg)
                 continue;
             }
 
-            // GPS and TX permission are checked at enqueue. The three-entry queue may
-            // drain after fix loss, TX disable or a slot change, including after recovery.
+            // GPS and TX permission are checked at enqueue. Keep accepted packets simple:
+            // this three-entry queue drains in under a second, so it may finish after fix
+            // loss, TX disable or a slot change, including after recovery.
             if (TxPacket txPacket; txQueue.pop(txPacket))
             {
                 statistics.txConfigureStarted += 1;

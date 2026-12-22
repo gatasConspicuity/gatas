@@ -35,7 +35,7 @@ void GpsDecoder::start()
 void GpsDecoder::getData(etl::string_stream &stream, const etl::string_view path) const
 {
     (void)path;
-    const auto pressureAltitude = ownshipState.calculatePressureAltitude();
+    const auto pressureAltitude = ownshipState.getPressureAltitude();
     constexpr etl::format_spec width2fill0 = etl::format_spec().width(2).fill('0');
     const char *dopValue = GATAS::DOPInterpretationToString(GATAS::floatToDOPInterpretation(pDop));
     stream << "{";

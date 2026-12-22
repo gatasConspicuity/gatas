@@ -39,6 +39,7 @@ namespace GATAS
     constexpr uint8_t MAX_AIRCRAFT_CONFIG = 10;            // See also session.js line 58
     constexpr uint8_t MAX_LENGTH_ADSB = 33;
     constexpr float GROUNDSPEED_CONSIDERING_AIRBORN = 3.f; // groundspeed 3m/s == 5.8kt is considered beeing airborn
+    constexpr uint32_t ADAPTIVE_RADIUS_MAX = 100'000; // Maximum distance whe aircrafts will be tracked
 
     using NMEAString = etl::string<NMEA_MAX_LENGTH>;   // NMEA sentence
     using IcaoAddress = etl::string<8>;                // ICAO Address as hex string

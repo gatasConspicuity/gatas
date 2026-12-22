@@ -23,13 +23,25 @@ bool Lr2021::check(lr20xx_status_t status)
     return true;
 }
 
+bool Lr2021::selectAntenna(bool use1090Antenna)
+{
+    if (antDio == -1)
+    {
+        return true;
+    }
+    const int level = ant868Level ^ static_cast<int>(use1090Antenna);
+    const auto function = level == 0 ? LR20XX_SYSTEM_DIO_FUNC_GPIO_LOW : LR20XX_SYSTEM_DIO_FUNC_GPIO_HIGH;
+    return check(lr20xx_system_set_dio_function(this, static_cast<lr20xx_system_dio_t>(antDio), function,
+                                               LR20XX_SYSTEM_DIO_DRIVE_NONE));
+}
+
 bool Lr2021::initializeRadio()
 {
     const auto validDio = [](int dio)
     { return dio >= 5 && dio <= 11; };
     if (!validDio(irqDio) || tcxoVoltage < -1 || tcxoVoltage > 7 || tcxoStartupUs < 0 || tcxoStartupUs > 100000 ||
-        (rxSwitchDio != -1 && (!validDio(rxSwitchDio) || rxSwitchDio == irqDio)) ||
-        (txSwitchDio != -1 && (!validDio(txSwitchDio) || txSwitchDio == irqDio)))
+        ookBoost < 0 || ookBoost > LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_7 ||
+        (antDio != -1 && (!validDio(antDio) || antDio == irqDio || (ant868Level != 0 && ant868Level != 1))))
     {
         GATAS_WARN("Invalid LR2021 board configuration");
         return false;
@@ -37,31 +49,54 @@ bool Lr2021::initializeRadio()
     // Shared NRESET was pulsed by AceSpi. Only reset a dedicated radio pin here.
     if (resetPin != UINT8_MAX && !check(lr20xx_system_reset(this)))
     {
+        GATAS_WARN("lr20xx_system_reset");
         return false;
     }
     if (!waitReady())
     {
+        GATAS_WARN("waitReady");
         return false;
     }
     lr20xx_system_version_t version{};
     if (!check(lr20xx_system_get_version(this, &version)) || version.major == 0 || version.major == 0xff)
     {
+        GATAS_WARN("lr20xx_system_get_version, %d.%d", version.major, version.minor);
         return false;
     }
     radioVersion = (version.major << 8) | version.minor;
     GATAS_INFO("LR2021 silicon version %u.%u", version.major, version.minor);
     if (standBy(Standby::RC) != RadioStatus::OK)
     {
+        GATAS_WARN("Standby");
         return false;
     }
     if (!check(lr20xx_pram_load_pram_lr2021(this)))
     {
+        GATAS_WARN("lr20xx_pram_load_pram_lr2021");
         return false;
     }
+    lr20xx_system_errors_t preTcxoErrors = 0;
     if (tcxoVoltage >= 0)
     {
+        if (!check(lr20xx_system_get_errors(this, &preTcxoErrors)))
+        {
+            GATAS_WARN("lr20xx_system_get_errors_before_tcxo");
+            return false;
+        }
+        if (preTcxoErrors & LR20XX_SYSTEM_ERRORS_HF_XOSC_START_MASK)
+        {
+            // A startup attempt before TCXO power is configured can leave this
+            // sticky flag set. Preserve other flags for the final error check.
+            if (!check(lr20xx_system_clear_errors(this)))
+            {
+                GATAS_WARN("lr20xx_system_clear_errors_before_tcxo");
+                return false;
+            }
+            GATAS_WARN("Cleared pre-TCXO HF_XOSC_START error");
+        }
         if (!check(lr20xx_system_set_tcxo_mode(this, static_cast<lr20xx_system_tcxo_supply_voltage_t>(tcxoVoltage), tcxoStartupUs * 32)))
         {
+            GATAS_WARN("lr20xx_system_set_tcxo_mode");
             return false;
         }
     }
@@ -69,6 +104,7 @@ bool Lr2021::initializeRadio()
         !check(lr20xx_system_calibrate(this, LR20XX_SYSTEM_CALIB_LF_RC_MASK | LR20XX_SYSTEM_CALIB_HF_RC_MASK |
                                                  LR20XX_SYSTEM_CALIB_PLL_MASK | LR20XX_SYSTEM_CALIB_AAF_MASK | LR20XX_SYSTEM_CALIB_MU_MASK | LR20XX_SYSTEM_CALIB_PA_OFF_MASK)))
     {
+        GATAS_WARN("lr20xx_system_calibrate");
         return false;
     }
     // Semtech LF full single-ended PA defaults. Power is limited separately.
@@ -77,44 +113,34 @@ bool Lr2021::initializeRadio()
         !check(lr20xx_radio_common_set_rx_path(this, LR20XX_RADIO_COMMON_RX_PATH_LF, LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_NONE)) ||
         !check(lr20xx_radio_common_set_rx_tx_fallback_mode(this, LR20XX_RADIO_FALLBACK_STDBY_XOSC)))
     {
+        GATAS_WARN("lr20xx_radio_common_set_pa_cfg");
         return false;
     }
-    for (int dio = 5; dio <= 11; ++dio)
+    if (!selectAntenna(false))
     {
-        uint8_t mask = 0;
-        if (dio == rxSwitchDio)
-        {
-            mask |= LR20XX_SYSTEM_DIO_RF_SWITCH_WHEN_RX_LF;
-        }
-        if (dio == txSwitchDio)
-        {
-            mask |= LR20XX_SYSTEM_DIO_RF_SWITCH_WHEN_TX_LF;
-        }
-        if (mask != 0)
-        {
-            if (!check(lr20xx_system_set_dio_function(this, static_cast<lr20xx_system_dio_t>(dio), LR20XX_SYSTEM_DIO_FUNC_RF_SWITCH, LR20XX_SYSTEM_DIO_DRIVE_NONE)) ||
-                !check(lr20xx_system_set_dio_rf_switch_cfg(this, static_cast<lr20xx_system_dio_t>(dio), mask)))
-            {
-                return false;
-            }
-        }
+        GATAS_WARN("LR2021 antenna switch");
+        return false;
     }
     if (!check(lr20xx_system_set_dio_function(this, static_cast<lr20xx_system_dio_t>(irqDio), LR20XX_SYSTEM_DIO_FUNC_IRQ, LR20XX_SYSTEM_DIO_DRIVE_NONE)) ||
         !check(lr20xx_system_set_dio_irq_cfg(this, static_cast<lr20xx_system_dio_t>(irqDio), 0)) ||
         !check(lr20xx_system_clear_irq_status(this, LR20XX_SYSTEM_IRQ_ALL_MASK)))
     {
+        GATAS_WARN("lr20xx_system_set_dio_function");
         return false;
     }
     lr20xx_system_errors_t errors = 0;
     if (!check(lr20xx_system_get_errors(this, &errors)))
     {
+        GATAS_WARN("lr20xx_system_get_errors");
         return false;
     }
+    errors |= static_cast<lr20xx_system_errors_t>(preTcxoErrors & ~LR20XX_SYSTEM_ERRORS_HF_XOSC_START_MASK);
     currentDeviceError = errors;
     if (errors != 0)
     {
         lastDeviceError = errors;
         ++statistics.deviceErrors;
+        GATAS_WARN("lastDeviceError %d", lastDeviceError);
         return false;
     }
     return !hasHalError();
@@ -173,6 +199,19 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
     }
     // A partial setup or failed readback must never hit the cached OOK path.
     currentConfiguredModulation = GATAS::Modulation::NONE;
+    if (!selectAntenna(ook))
+    {
+        return;
+    }
+    if (ookBoost != 0)
+    {
+        const auto boost = ook ? static_cast<lr20xx_radio_common_rx_path_boost_mode_t>(ookBoost)
+                               : LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_NONE;
+        if (!check(lr20xx_radio_common_set_rx_path(this, LR20XX_RADIO_COMMON_RX_PATH_LF, boost)))
+        {
+            return;
+        }
+    }
     if (!ook && previousOokTiming)
     {
         if (!check(lr20xx_regmem_write_regmem32_mask(this, OOK_TIMING_REGISTER, 0xFF, *previousOokTiming)) ||
@@ -323,9 +362,11 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         const lr20xx_radio_ook_pkt_params_t packet{
             16, LR20XX_RADIO_OOK_ADDRESS_FILTERING_DISABLED, LR20XX_RADIO_OOK_HEADER_IMPLICIT,
             static_cast<uint8_t>(config.encodedPacketLength()), LR20XX_RADIO_OOK_CRC_OFF, LR20XX_RADIO_OOK_ENCODING_OFF};
-        // Match SoftRF's detector flags. Encoding is off for both sync and payload.
+        // The DF17 detector consumes the final eight preamble chips and four DF bits. The normal
+        // Mode S detector consumes only the preamble. In either case, payload encoding is disabled.
+        const uint16_t detectorPattern = config.ookDf17Detector ? 0xA902 : config.ookPreamble;
         const lr20xx_radio_ook_rx_detector_t detector{
-            config.ookPreamble, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, true};
+            detectorPattern, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, false};
         if (!check(lr20xx_radio_common_set_pkt_type(this, LR20XX_RADIO_COMMON_PKT_TYPE_OOK)) ||
             !check(lr20xx_radio_ook_set_modulation_params(this, &modulation)) ||
             !check(lr20xx_radio_ook_set_packet_params(this, &packet)) ||
@@ -546,6 +587,10 @@ void Lr2021::receivePacket(uint16_t length, int16_t rssi, etl::optional<uint16_t
         auto data = valid ? static_cast<uint8_t *>(getGlobalPool().alloc(length)) : nullptr;
         if (data == nullptr)
         {
+            if (valid)
+            {
+                ++statistics.rxFrameAllocFailures;
+            }
             if (!discardRxBytes(length))
             {
                 return;

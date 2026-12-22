@@ -26,10 +26,8 @@ jobs:
       - name: Install Dependencies
         shell: bash
         run: |
-          sudo apt-get remove --purge gcc-11 gcc-12 gcc-13
-          sudo apt-get install tree git ninja-build cmake gcc-14 g++-14 libatomic1 libatomic-ops-dev
-          # sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100
-          # sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100
+          sudo apt-get update
+          sudo apt-get install -y tree git ninja-build cmake gcc-14 g++-14 libatomic1 libatomic-ops-dev
 
       - name: Install Clang 18
         run: |
@@ -88,7 +86,9 @@ jobs:
           submodules: true
 
       - name: Install Dependencies
-        run: sudo apt-get install tree
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tree
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3

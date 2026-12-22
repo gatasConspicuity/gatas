@@ -2,6 +2,7 @@
 #include "ace/debug.hpp"
 #include "ace/coreutils.hpp"
 #include "ace/models.hpp"
+#include "ace/measure.hpp"
 
 #include "etl/algorithm.h"
 
@@ -68,6 +69,11 @@ void AircraftTracker::on_receive(const GATAS::Every5SecMsg &msg)
     xTaskNotify(taskHandle, TaskState::MAINTAIN, eSetBits);
 }
 
+void AircraftTracker::on_receive(const GATAS::Every30SecMsg &)
+{
+    xTaskNotify(taskHandle, TaskState::ESTIMATE_PRESSURE, eSetBits);
+}
+
 void AircraftTracker::getData(etl::string_stream &stream, const etl::string_view path) const
 {
     (void)path;
@@ -84,35 +90,25 @@ void AircraftTracker::getData(etl::string_stream &stream, const etl::string_view
     stream << ",\"positionsProcessed:k\":" << statistics.positionsProcessed;
     stream << ",\"adaptiveRadius:m\":" << trackedAircraft.radius();
     const char *pressureSource = "None";
-    if (const auto selected = ownshipState.selectedPressureAltitude())
+    const auto selected = ownshipState.bestPressureOffset();
+    if (selected)
     {
-        if (selected->method == GATAS::PressureSource::PressureSensor)
+        switch (selected->source)
         {
-            pressureSource = selected->origin == GATAS::BarometricSource::Internal ? "Sensor" : "Mobile";
-        }
-        else if (selected->method == GATAS::PressureSource::OwnTransponder)
-        {
-            pressureSource = "Own transponder";
-        }
-        else if (selected->method == GATAS::PressureSource::ADSBDerived)
-        {
-            pressureSource = "ADS-B derived";
-        }
-        else if (selected->origin == GATAS::BarometricSource::External &&
-                 selected->method == GATAS::PressureSource::Calculated)
-        {
-            pressureSource = "Server";
-        }
-        else
-        {
-            pressureSource = "Unknown";
+        case GATAS::PressureSource::SensorInternal: pressureSource = "Sensor"; break;
+        case GATAS::PressureSource::ADSBOwnship: pressureSource = "Ownship Mode S"; break;
+        case GATAS::PressureSource::SensorExternal: pressureSource = "Mobile"; break;
+        case GATAS::PressureSource::ADSBDerived: pressureSource = "ADS-B derived"; break;
+        case GATAS::PressureSource::CalculatedInternal: pressureSource = "Calculated locally"; break;
+        case GATAS::PressureSource::CalculatedExternal: pressureSource = "Server"; break;
+        default: break;
         }
     }
     stream << ",\"ownshipPressureSource\":\"" << pressureSource << "\"";
     stream << ",\"aircraft:aoa\":[";
     bool first = true;
     trackedAircraft.forEachPosition([&](const GATAS::AircraftPositionInfo &aircraft)
-                                    {
+    {
         if (!first)
         {
             stream << ",";
@@ -125,7 +121,8 @@ void AircraftTracker::getData(etl::string_stream &stream, const etl::string_view
         {
             stream << altitude.value();
         }
-        stream << "\""; });
+        stream << "\"";
+    });
     stream << "]";
     stream << "}";
 }
@@ -221,32 +218,45 @@ void AircraftTracker::aircraftTrackerTask(void *arg)
     {
         uint32_t notifyValue = 0;
         xTaskNotifyWait(pdFALSE, ULONG_MAX, &notifyValue, portMAX_DELAY);
-        auto guard = SemaphoreGuard<>(portMAX_DELAY, trackedAircraftMutex);
-
-        // Handle timers
-        if (notifyValue & TaskState::MAINTAIN)
+        etl::optional<float> pressureOffset;
         {
-            maintenance();
-            getBus().receive(GATAS::AdapativeRadiusMsg(trackedAircraft.radius()));
+            auto guard = SemaphoreGuard<>(portMAX_DELAY, trackedAircraftMutex);
+
+            // Handle timers
+            if (notifyValue & TaskState::MAINTAIN)
+            {
+                maintenance();
+                getBus().receive(GATAS::AdapativeRadiusMsg(trackedAircraft.radius()));
+            }
+
+            // Apply new measurements before a simultaneous timer tick predicts output.
+            if (notifyValue & TaskState::NEW)
+            {
+                handleNew();
+            }
+
+            if (notifyValue & TaskState::ESTIMATE_PRESSURE)
+            {
+                pressureOffset = trackedAircraft.nearbyPressureOffset(ownshipState.location.load());
+            }
+
+            if (ownshipPositionValid && (notifyValue & TaskState::TIMER))
+            {
+                sendEligibleAircraft();
+            }
+
+            // Handle timers
+            if (ownshipPositionValid && (notifyValue & TaskState::CLOSEST_10))
+            {
+                closest10();
+            }
         }
 
-        // Apply new measurements before a simultaneous timer tick predicts output.
-        if (notifyValue & TaskState::NEW)
+        if (pressureOffset)
         {
-            handleNew();
+            ownshipState.setPressureOffset(*pressureOffset, GATAS::PressureSource::ADSBDerived);
+            getBus().receive(GATAS::BarometricPressureMsg{});
         }
-
-        if (ownshipPositionValid && (notifyValue & TaskState::TIMER))
-        {
-            sendEligibleAircraft();
-        }
-
-        // Handle timers
-        if (ownshipPositionValid && (notifyValue & TaskState::CLOSEST_10))
-        {
-            closest10();
-        }
-
     }
 }
 

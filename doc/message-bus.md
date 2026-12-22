@@ -2,20 +2,32 @@
 
 This document maps every message type to its sender(s) and receiver(s).
 
-ADSBDecoder reads the selected aircraft at startup and on ConfigUpdatedMsg
-for Config or ADSBDecoder. An ICAO change clears pending and confirmed
-transponder altitude, nearby offsets and Local QNH votes. Only an active ICAO
-aircraft profile can use its own directly received transponder altitude.
-OwnshipState prefers a confirmed transponder altitude for 30 seconds, then
-a fresh internal or external pressure sensor. Next it can subtract the mean
-of two distinct nearby aircraft’s GNSS-minus-baro offsets from fresh ownship
-ellipsoid height. Both offsets must be within 30 m of one another and at
-most 30 seconds old. Reference limits are less than 10 km horizontally and
-750 m vertically. Selected altimeter settings are diagnostic only.
+ADSBDecoder reads the selected ICAO profile at startup and on configuration
+updates. When Mode S classification is enabled, it can use locally received DF4 and DF20 pressure altitude with the
+configured ICAO address and a fresh ownship fix to update the `ADSBOwnship`
+offset. The [scheduled LR2021 detector](lr2021.md#compatibility-and-validation) currently filters out those formats. Selected altimeter settings are diagnostic.
+
+Local ADS-B positions can carry a Type 19 pressure altitude offset in metres.
+AircraftTracker scans live ADS-B tracks on `Every30SecMsg`, using its current
+radius and a vertical limit of 3,000 ft. It picks the two closest qualifying
+tracks and submits their mean offset as `ADSBDerived` when their implied
+pressures at the current ownship height agree within 2 hPa.
+
+OwnshipState stores pressure altitude minus WGS84 ellipsoid height per source.
+It selects the highest-priority unexpired source in this order.
+
+1. Internal sensor.
+2. Ownship Mode S (30 seconds).
+3. External sensor.
+4. Nearby ADS-B estimate (30 minutes).
+5. Locally calculated pressure, then externally calculated pressure.
+
+ADSBDecoder and AircraftTracker publish an empty `BarometricPressureMsg` after
+writing an offset. OwnshipState owns source selection and expiry.
 
 GatasConnect sends ownship V3 (COBS type 14) through its existing UDP/Bluetooth
 routes. It queries physical sensors independently of the local transponder
-selection and only uploads `PressureSource::PressureSensor`. The absolute pressure altitude is a
+selection and only uploads pressure altitude from a measured sensor. The absolute pressure altitude is a
 signed big-endian 16-bit number of metres at 1013.25 hPa in bytes 26–27; `0x8000`
 means unavailable (including calculated, stale or out-of-range pressure). The
 29-byte body ends with traffic response version 3 at byte 28. Zero and negative
@@ -166,9 +178,11 @@ rectangle "Infrastructure" {
 [DataPort] --> [Bluetooth] : DataPortMsg
 [DataPort] --> [AirConnect] : DataPortMsg
 [Idle] --> [DataPort] : Every1SecMsg
-[Bmp280] --> [Ogn1] : BarometricPressureMsg
-[Bmp580] --> [Ogn1] : BarometricPressureMsg
-[GatasConnect] --> [Ogn1] : BarometricPressureMsg\nOwnship pressure altitude / QNH
+[ADSBDecoder] --> (BarometricPressureMsg)
+[AircraftTracker] --> (BarometricPressureMsg)
+[Bmp280] --> (BarometricPressureMsg)
+[Bmp580] --> (BarometricPressureMsg)
+[GatasConnect] --> (BarometricPressureMsg)
 
 @enduml
 ```
@@ -395,9 +409,11 @@ title Sensor Data Flow
 
 left to right direction
 
-[Bmp280] --> [Ogn1] : BarometricPressureMsg
-[Bmp580] --> [Ogn1] : BarometricPressureMsg
-[GatasConnect] --> [Ogn1] : BarometricPressureMsg\nOwnship pressure altitude / QNH
+[ADSBDecoder] --> (BarometricPressureMsg)
+[AircraftTracker] --> (BarometricPressureMsg)
+[Bmp280] --> (BarometricPressureMsg)
+[Bmp580] --> (BarometricPressureMsg)
+[GatasConnect] --> (BarometricPressureMsg)
 
 @enduml
 ```
@@ -464,7 +480,7 @@ package "Wifi Consumers" {
 [Idle] --> [ADSBDecoder] : Every5SecMsg
 [Idle] --> [WS2] : Every5SecMsg
 [Idle] --> [AirConnect] : Every5SecMsg
-[Idle] --> [AircraftTracker] : Every5SecMsg
+[Idle] --> [AircraftTracker] : Every5SecMsg\nEvery30SecMsg
 [Idle] --> [DataPort] : Every1SecMsg\nEvery30SecMsg
 [Idle] --> [Bmp280] : Every1SecMsg
 [Idle] --> [Bmp580] : Every1SecMsg
@@ -485,6 +501,7 @@ package "Wifi Consumers" {
 [Config] --> [AT2] : ConfigUpdatedMsg
 [Config] --> [Gdl90Service] : ConfigUpdatedMsg
 [Config] --> [BMP2] : ConfigUpdatedMsg
+[Config] --> [Bmp580] : ConfigUpdatedMsg
 [Config] --> [DP2] : ConfigUpdatedMsg
 
 [GC4] --> [WifiService] : WifiModeRequestMsg
@@ -507,15 +524,15 @@ package "Wifi Consumers" {
 | Message | Publisher(s) | Subscriber(s) | Notes |
 | --- | --- | --- | --- |
 | `GPSSentenceMsg` | `AbstractGnss`, `StaticGPS` | `GpsDecoder`, `DataPort` | Raw or generated NMEA ingress. |
-| `OwnshipPositionMsg` | `GpsDecoder` | `Ogn1`, `Flarm2024`, `ADSLAce`, `FanetAce`, `ADSBDecoder`, `AircraftTracker`, `RadioTunerRx`, `RadioTunerTx`, `Gdl90Service`, `DataPort`, `GatasConnect` | Empty notification after `GpsDecoder` atomically replaces `OwnshipState::location`; subscribers load their own snapshot. On each position update, `Gdl90Service` selects fresh pressure samples through `OwnshipState::calculatePressureAltitude()` for report 10; geometric report 11 retains ellipsoid height. |
+| `OwnshipPositionMsg` | `GpsDecoder` | `Ogn1`, `Flarm2024`, `ADSLAce`, `FanetAce`, `ADSBDecoder`, `AircraftTracker`, `RadioTunerRx`, `RadioTunerTx`, `Gdl90Service`, `DataPort`, `GatasConnect` | Empty notification after `GpsDecoder` atomically replaces `OwnshipState::location`; subscribers load their own snapshot. GDL90 report 10 uses ownship pressure altitude when available, then MSL if fallback is enabled. Report 11 uses ellipsoid height. |
 | `UtcTimeMsg` | `GpsDecoder` | `PicoRtc` | RTC synchronization. |
 | `GpsStatsMsg` | `GpsDecoder` | `Ogn1`, `ADSLAce`, `Sx1262` / `Lr2021`, `Gdl90Service`, `DataPort`, `GatasConnect`, `Idle` | GPS fix and DOP status. |
-| `BarometricPressureMsg` | `Bmp280`, `Bmp580`, `GatasConnect` | `Ogn1` | Empty notification after updating a timestamped ambient-pressure sample in `OwnshipState` and releasing its lock. COBS type 11 is exactly 6 bytes: type u8, pressure u16 in 0.1 hPa (0xffff unavailable), QNH u16 in 0.1 hPa (consumed but ignored), source u8; multi-byte fields are big endian. Sources: Unavailable/Unknown=0, Calculated=1, PressureSensor=2. The existing map retains the accepted sample keyed by measured/calculated method, with 5-second expiry. The update function takes an internal/external parameter (not a model or wire field). BMP280 and BMP580 are internal and COBS is external. It rejects external updates while internal data is fresh; for the same origin it prefers measured over calculated, then unknown-method data. Equal-priority updates replace the sample; stale data may be replaced by the next lower-priority update. Rejected updates are not cached and do not refresh the accepted timestamp. Missing data may invalidate its own accepted origin/method; malformed frames do not update or notify. Pressure altitude is calculated locally using 1013.25 hPa, without QNH or a GPS/QNH fallback. |
+| `BarometricPressureMsg` | `Bmp280`, `Bmp580`, `GatasConnect`, `ADSBDecoder`, `AircraftTracker` | | Empty notification following a pressure or pressure-offset write to OwnshipState. |
 | `RadioRxManchesterMsg` | `RxDataFrameQueue`, `Dump1090Client` | `Ogn1`, `Flarm2024`, `ADSLAce`, `ADSBDecoder` | Carries decoded bytes and a per-bit error mask. Radio frames are Manchester-decoded by `RxDataFrameQueue`; ADS-B corrects marked errors against the Mode S CRC. Dump1090 sends the same message with a zero error mask and `Dump1090` ingress. |
 | `RadioRxMsg` | `RxDataFrameQueue` | `ADSLAce`, `FanetAce`, `ADSBDecoder` | Non-Manchester radio frames. |
 | `IngressAircraftPositionMsg` | `Ogn1`, `Flarm2024`, `ADSLAce`, `FanetAce`, `ADSBDecoder` | `AircraftTracker`, `RadioTunerRx`, `GatasConnect` | Single aircraft decoded from any protocol. |
 | `IngressAircraftPositionsMsg` | `ADSLAce` | `AircraftTracker` | Batched ADS-L uplink traffic. |
-| `EgressAircraftPositionMsg` | `AircraftTracker` | `Gdl90Service`, `DataPort` | Tracker-selected traffic for outputs. `Gdl90Service` uses `AircraftPositionInfo::pressureAlt` for report 20. Both ownship and traffic pressure-altitude fields use `0xFFF` when unavailable or outside the encoding range; no MSL/ellipsoid fallback is used. |
+| `EgressAircraftPositionMsg` | `AircraftTracker` | `Gdl90Service`, `DataPort` | For report 20, `Gdl90Service` calls `CoreUtils::resolveTrafficAltitude()`. With MSL fallback enabled (the default) and ownship pressure unavailable, both ownship and traffic use MSL. See the [altitude selection table](heights.md#gdl90-altitude-selection) for all cases. |
 | `EgressAircraftPositionsMsg` | `AircraftTracker` | `ADSLAce` | Read-only view of up to ten pooled positions for ADS-L transmit. Consume during synchronous dispatch. The tracker skips this request if both large blocks are busy. |
 | `TrackerStatsMsg` | `AircraftTracker` | `DataPort` | Current number of tracked aircraft after tracker maintenance. |
 | `AdapativeRadiusMsg` | `AircraftTracker` | `ADSBDecoder` | Decoder radius feedback. |
@@ -535,9 +552,9 @@ package "Wifi Consumers" {
 | `AccessPointClientsMsg` | `WifiService` | `GDLoverUDP` | AP client list for UDP output policy. |
 | `IdleMsg` | `Idle` | `Config` | Dispatches the pending device action. Save attempts `configMutex` without waiting and calls `saveToFlash()` if acquired; Restart/USB boot publish `SystemActionMsg`. After execution, clears the optional if it still matches the executed action. A different action queued during execution remains pending; Save also remains pending if the configuration mutex is busy. |
 | `Every1SecMsg` | `Idle` | `DataPort`, `Bmp280`, `Bmp580` | PFLAU heartbeat and internal pressure sampling. |
-| `ConfigUpdatedMsg` | `Config` | `GpsDecoder`, `StaticGPS`, `Bmp280`, `Sx1262` / `Lr2021`, `Ogn1`, `ADSLAce`, `FanetAce`, `ADSBDecoder`, `AircraftTracker`, `RadioTunerRx`, `RadioTunerTx`, `Gdl90Service`, `GDLoverUDP`, `GatasConnect`, `GatasConnectUDP` | Section changes identify their module. Full INI replacement and Flash publish `Config`. Radios reload TX permission, offset and LR2021 OOK gain. GDLoverUDP replaces configured destinations and BMP280 reloads compensation. Wiring changes require restart. GatasConnect refreshes its cached dirty flag through `Configuration::isDirty()` for subsequent type-5 broadcasts. |
+| `ConfigUpdatedMsg` | `Config` | `GpsDecoder`, `StaticGPS`, `Bmp280`, `Bmp580`, `Sx1262` / `Lr2021`, `Ogn1`, `ADSLAce`, `FanetAce`, `ADSBDecoder`, `AircraftTracker`, `RadioTunerRx`, `RadioTunerTx`, `Gdl90Service`, `GDLoverUDP`, `GatasConnect`, `GatasConnectUDP` | Section changes identify their module. Full INI replacement and Flash publish `Config`. Radios reload TX permission, offset and LR2021 OOK gain. GDLoverUDP replaces configured destinations and both pressure sensors reload compensation. Wiring changes require restart. GatasConnect refreshes its cached dirty flag through `Configuration::isDirty()` for subsequent type-5 broadcasts. |
 | `Every5SecMsg` | `Idle` | `WifiService`, `AirConnect`, `ADSBDecoder`, `AircraftTracker` | Periodic maintenance. |
-| `Every30SecMsg` | `Idle` | `DataPort` | Slow periodic maintenance. |
+| `Every30SecMsg` | `Idle` | `DataPort`, `AircraftTracker` | Slow periodic maintenance. |
 
 ## Messages Currently Defined But Not Active In The Main Flow
 

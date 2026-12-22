@@ -407,9 +407,10 @@ namespace GATAS
         TrafficIngress ingress = TrafficIngress::Unknown;
         ConspicuityProtocol protocol;
         AircraftCategory aircraftType;
-        bool stealth;  // Privacy/Stealth option
-        bool noTrack;  // this aircraft does not want to be tracked
-        bool airborne; // Is the aircraft airborne
+        bool stealth : 1; // Privacy/Stealth option
+        bool noTrack : 1; // This aircraft does not want to be tracked
+        bool airborne : 1;
+        int16_t adsbPressureOffset = INT16_MAX; // Pressure altitude minus WGS84 height, in metres, from local ADS-B.
 
         CoreUtils::distanceRelNorthRelEastInt relativeFromOwn(float ownshipLat, float ownshipLon) const;
         //        CoreUtils::distanceRelNorthRelEastInt relativeFromOwn(const OwnshipMinimalPositionInfo &ownship) const;
@@ -500,6 +501,7 @@ namespace GATAS
 
         uint8_t rxLengthMultiple; // Required alignment of the received payload in bytes
         uint16_t ookPreamble;     // 16 raw chips for the OOK preamble detector
+        bool ookDf17Detector = false; // Detector consumes the preamble tail and first four DF17 bits
 
         constexpr uint16_t encodedPacketLength() const
         {
@@ -657,13 +659,17 @@ namespace GATAS
     };
 
     // COBS ownship-pressure source values, matching the server.
+    // AGENT: modify this to a elt enum, it has string versions available for printing
     enum class PressureSource : uint8_t
     {
         Unavailable = 0,
         Calculated = 1,
-        PressureSensor = 2,
-        ADSBDerived = 3, // Local altitude offset; never an ambient-pressure wire source
-        OwnTransponder = 4 // Local pressure altitude only, never an ambient-pressure wire source
+        SensorExternal = 2, // Wire value 2. Phone provided ambient pressure.
+        ADSBOwnship = 3,
+        ADSBDerived = 4, // Local altitude offset; never an ambient-pressure wire source
+        SensorInternal = 5, // Local BMP sensor, never serialized as a wire source.
+        CalculatedInternal = 6, // Reserved for a locally calculated pressure source.
+        CalculatedExternal = Calculated // Wire value 1. Server provided pressure.
     };
 
     struct BarometricPressure

@@ -3,7 +3,14 @@
 #include "ace/coreutils.hpp"
 #include "ace/constants.hpp"
 #include "ace/models.hpp"
+#include "ace/measure.hpp"
+
+#ifndef GATAS_DDB
+#define GATAS_DDB 1
+#endif
+#if GATAS_DDB
 #include "ace/ddb.hpp"
+#endif
 
 #include "aircraftpathpredictor.hpp"
 
@@ -28,7 +35,6 @@ private:
     static constexpr uint8_t ADAPTIVE_RADIUS_PERCENTAGE_KEEP = 90;
     static constexpr uint32_t HEARTBEAT_TIME = 1'000'000;
     static constexpr uint32_t ADAPTIVE_RADIUS_INCREASE = 1'000;
-    static constexpr uint32_t ADAPTIVE_RADIUS_MAX = 100'000;
     static constexpr int32_t SLICE_SIZE_MS = 1'000 / TIMESLICES;
     static constexpr int32_t MAX_POSITION_INTERPOLATIONS_USEC = 10'000'000;
     static constexpr int32_t TIME_SEND_HYSTERESIS = 100'000;
@@ -57,9 +63,13 @@ private:
     etl::unordered_map<GATAS::AircraftAddress, TrackerEntry, SIZE> trackedAircraft;
     // The predictor can be smaller than trackedAircraft and will keep the N closest tracks.
     AircraftPathPredictor<MAX_PREDICTED_AIRCRAFT> pathPredictor;
+#if GATAS_DDB
     DDB ddb;
+#endif
     uint32_t adaptiveRadius;
+#if GATAS_DDB
     bool ddbLookupsEnabledFlag;
+#endif
     bool prefixEnabledFlag;
     bool showSquawkFlag;
 
@@ -126,7 +136,7 @@ private:
     {
         if (trackedAircraft.size() < (SIZE * ADAPTIVE_RADIUS_PERCENTAGE_INCREASE) / 100)
         {
-            adaptiveRadius = etl::min(adaptiveRadius + ADAPTIVE_RADIUS_INCREASE, ADAPTIVE_RADIUS_MAX);
+            adaptiveRadius = etl::min(adaptiveRadius + ADAPTIVE_RADIUS_INCREASE, GATAS::ADAPTIVE_RADIUS_MAX);
         }
     }
 
@@ -155,7 +165,9 @@ private:
 public:
     TrackerData()
         : adaptiveRadius(75000),
+#if GATAS_DDB
           ddbLookupsEnabledFlag(false),
+#endif
           prefixEnabledFlag(false),
           showSquawkFlag(false)
     {
@@ -171,9 +183,80 @@ public:
         }
     }
 
+    etl::optional<float> nearbyPressureOffset(const GATAS::OwnshipPositionInfo &ownship) const
+    {
+        const auto now = CoreUtils::timeUs32();
+        if (ownship.timestamp == 0 || now - ownship.timestamp > GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US)
+        {
+            return etl::nullopt;
+        }
+
+        struct Candidate
+        {
+            uint64_t distanceSquared = UINT64_MAX;
+            const GATAS::AircraftPositionInfo *position = nullptr;
+        };
+        Candidate closest;
+        Candidate second;
+        forEachPosition([&](const GATAS::AircraftPositionInfo &position)
+        {
+            if (position.protocol != GATAS::ConspicuityProtocol::ADSB ||
+                position.ingress != GATAS::TrafficIngress::Transceiver ||
+                position.adsbPressureOffset == INT16_MAX || isExpired(position, now))
+            {
+                return;
+            }
+
+            // Whole metres within 3,000 ft (914.4 m).
+            const int64_t vertical = int64_t{position.ellipseHeight} - ownship.ellipseHeight;
+            if (vertical < -914 || vertical > 914)
+            {
+                return;
+            }
+            const auto horizontal = position.relativeFromOwn(ownship.lat, ownship.lon).distance;
+            if (horizontal > adaptiveRadius)
+            {
+                return;
+            }
+
+            const Candidate candidate{uint64_t{horizontal} * horizontal + static_cast<uint64_t>(vertical * vertical), &position};
+            if (candidate.distanceSquared < closest.distanceSquared)
+            {
+                second = closest;
+                closest = candidate;
+            }
+            else if (candidate.distanceSquared < second.distanceSquared)
+            {
+                second = candidate;
+            }
+        });
+        if (!second.position)
+        {
+            return etl::nullopt;
+        }
+
+        const float firstOffset = closest.position->adsbPressureOffset;
+        const float secondOffset = second.position->adsbPressureOffset;
+        // Compare the implied pressures at the same ownship height using the inverse ISA conversion.
+        const auto pressureAtOffset = [&](float offset)
+        {
+            const float altitude = static_cast<float>(ownship.ellipseHeight) + offset;
+            return 1013.25f * std::pow(1.0f - altitude / 44330.77f, 1.0f / 0.190263f);
+        };
+        if (std::abs(pressureAtOffset(firstOffset) - pressureAtOffset(secondOffset)) <= 2.0f)
+        {
+            return (firstOffset + secondOffset) * 0.5f;
+        }
+        return etl::nullopt;
+    }
+
     void ddbEnabled(bool enabled)
     {
+#if GATAS_DDB
         ddbLookupsEnabledFlag = enabled;
+#else
+        (void)enabled;
+#endif
     }
 
     void prefixEnabled(bool enabled)
@@ -295,9 +378,15 @@ public:
 private:
     void storePosition(TrackerEntry &entry, GATAS::AircraftPositionInfo &position)
     {
-        if (ddbLookupsEnabledFlag || showSquawkFlag || prefixEnabledFlag)
+        if (
+#if GATAS_DDB
+            ddbLookupsEnabledFlag ||
+#endif
+            showSquawkFlag || prefixEnabledFlag)
         {
+#if GATAS_DDB
             assignCallsignFromDDB(position);
+#endif
             assignSquawkCallsign(position);
             assignProtocolPrefix(position);
         }
@@ -311,6 +400,7 @@ public:
      * Assign a callsign from DDB if the callsign field is empty
      * @param position
      */
+#if GATAS_DDB
     void assignCallsignFromDDB(GATAS::AircraftPositionInfo &position)
     {
         if (ddbLookupsEnabledFlag && position.callSign.empty())
@@ -322,6 +412,7 @@ public:
             }
         }
     }
+#endif
 
     void assignProtocolPrefix(GATAS::AircraftPositionInfo &position)
     {

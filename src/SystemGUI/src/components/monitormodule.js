@@ -48,15 +48,16 @@ class MonitorModule extends El {
       .fetch(`/api/${this.selected}.json`)
       .then((data) => {
         this.state.data.length = 0;
-        for (var prop in data) {
+        const polarPlots = [];
+        for (const prop in data) {
           this.state.data.push({ name: prop, value: data[prop] });
-        }
-
-        // render polar plots
-        for (var prop in data) {
           if (prop.endsWith("AntPolar") && Array.isArray(data[prop])) {
-            this._drawPolar(`polar-${prop}`, data[prop]);
+            polarPlots.push([prop, data[prop]]);
           }
+        }
+        // Draw after populating state so all monitor rows are ready first.
+        for (const [prop, polarData] of polarPlots) {
+          this._drawPolar(`polar-${prop}`, polarData);
         }
 
       })
@@ -65,7 +66,7 @@ class MonitorModule extends El {
       })
       .finally(() => {
         if (this._running) {
-          this.timer = this.timer = setTimeout(() => {
+          this.timer = setTimeout(() => {
             this._fetchData();
           }, 750);
         }
@@ -210,7 +211,7 @@ class MonitorModule extends El {
   }
 
   _pickDistance(max) {
-    const MAX_DISTANCES = [100, 250, 1000, 5000, 10000, 20000, 25000, 50000];
+    const MAX_DISTANCES = [10000, 25000, 50000, 100000, 250000];
     for (const d of MAX_DISTANCES) {
       if (max <= d) {
         return d;

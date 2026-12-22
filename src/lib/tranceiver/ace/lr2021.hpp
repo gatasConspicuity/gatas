@@ -10,11 +10,13 @@ class Lr2021 : public AbstractTransceiver
     const int irqDio;
     const int tcxoVoltage; // -1 selects crystal; otherwise Semtech voltage enum 0..7
     const int tcxoStartupUs;
-    const int rxSwitchDio;
-    const int txSwitchDio;
+    const int antDio;
+    const int ant868Level;
+    const int ookBoost;
     uint8_t ookGain;
     uint8_t appliedOokGain = 0;
     static uint8_t readOokGain(const Configuration &config, etl::string_view name);
+    bool selectAntenna(bool use1090Antenna);
     bool discardPacket = false;
     uint16_t consumedRxPackets = 0;
     uint32_t calibratedFrequency = 0;
@@ -78,8 +80,9 @@ public:
           irqDio(readHardwareValue(config, NAMES[number], "irqDio", 7)),
           tcxoVoltage(readHardwareValue(config, NAMES[number], "tcxoVoltage", -1)),
           tcxoStartupUs(readHardwareValue(config, NAMES[number], "tcxoStartupUs", 5000)),
-          rxSwitchDio(readHardwareValue(config, NAMES[number], "rxSwitchDio", -1)),
-          txSwitchDio(readHardwareValue(config, NAMES[number], "txSwitchDio", -1)),
+          antDio(readHardwareValue(config, NAMES[number], "antDio", -1)),
+          ant868Level(readHardwareValue(config, NAMES[number], "ant868Level", -1)),
+          ookBoost(readHardwareValue(config, NAMES[number], "ookBoost", 0)),
           ookGain(readOokGain(config, NAMES[number]))
     {
     }

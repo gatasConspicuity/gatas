@@ -73,9 +73,12 @@ namespace
 
     void setPressureAltitude(GATAS::OwnshipState &state, float altitudeMetres)
     {
-        const float pressureHpa = 1013.25f * powf(1.0f - altitudeMetres / 44330.0f, 1.0f / 0.190295f);
-        state.updateBarometricPressure(GATAS::BarometricSource::External,
-                                      {pressureHpa, GATAS::PressureSource::Calculated});
+        time_us_64_SET(1'000'000);
+        auto fix = state.location.load();
+        fix.timestamp = CoreUtils::timeUs32();
+        state.location.store(fix);
+        state.setPressureOffset(altitudeMetres - static_cast<float>(fix.ellipseHeight),
+                                GATAS::PressureSource::CalculatedExternal);
     }
 }
 
@@ -171,8 +174,9 @@ TEST_CASE("ownship position", "[single-file]")
 
     INFO(tc.name);
 
+    time_us_64_SET(1'000'000);
     GATAS::OwnshipPositionInfo thisIsUs{
-        .timestamp = 1700000000, // Unix timestamp
+        .timestamp = CoreUtils::timeUs32(),
         .ellipseHeight = tc.alt,    // ~1000m MSL + ~47m geoid separation for NL
         .lat = tc.lat,           // Amsterdam area
         .lon = tc.lon,
@@ -188,9 +192,7 @@ TEST_CASE("ownship position", "[single-file]")
     };
 
     state.location.store(thisIsUs);
-    state.updateBarometricPressure(GATAS::BarometricSource::External,
-        {1013.25f * powf(1.0f - static_cast<float>(thisIsUs.heightMsl()) / 44330.0f, 1.0f / 0.190295f),
-         GATAS::PressureSource::Calculated});
+    state.updateBarometricPressure(1013.25f * powf(1.0f - static_cast<float>(thisIsUs.heightMsl()) / 44330.0f, 1.0f / 0.190295f), GATAS::PressureSource::CalculatedExternal);
     GATAS::OwnshipPositionMsg msg{};
 
     gdl90Service.on_receive(msg);
@@ -366,16 +368,16 @@ TEST_CASE("GDL90 encodes native traffic pressure on the pressure reference", "[g
     {
         INFO(test.meters);
         // Native traffic pressure wins over conflicting geometric height and ownship pressure.
-        if (ownshipHasPressure)
-        {
-            setPressureAltitude(state, 900.0f);
-        }
         const auto previousCount = receiver.numReceived;
         GATAS::OwnshipPositionInfo ownPosition{};
         ownPosition.ellipseHeight = 1047;
         ownPosition.geoidSeparation = 47;
         ownPosition.baroAlt = 7000;
         state.location.store(ownPosition);
+        if (ownshipHasPressure)
+        {
+            setPressureAltitude(state, 900.0f);
+        }
         GATAS::AircraftPositionInfo position{};
         position.protocol = GATAS::ConspicuityProtocol::ADSB;
         position.ellipseHeight = 1047;

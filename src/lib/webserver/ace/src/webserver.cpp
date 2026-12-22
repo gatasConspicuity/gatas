@@ -28,6 +28,17 @@ inline etl::map<uint32_t, uint32_t, 4> captiveCheck;
 /* Other consts */
 constexpr etl::string_view X_GATAS_METHOD_DELETE = "X-Method: DELETE"; // Custom HTTP header for method intent
 constexpr size_t MAX_POST_BODY_SIZE = GATAS::CONFIG_TEXT_CAPACITY;
+constexpr etl::string_view iniHeader = "HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                                       "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+constexpr etl::string_view iniBusyResponse = "HTTP/1.0 429 Too Many Requests\r\n"
+                                             "Content-Type: text/plain; charset=utf-8\r\n"
+                                             "Retry-After: 1\r\nConnection: close\r\n\r\n"
+                                             "Configuration is busy; retry shortly.\n";
+
+// lwIP serializes these callbacks in its core context. Keep one response alive
+// until fs_close_custom so another connection cannot overwrite its contents.
+static char iniResponseBuffer[GATAS::CONFIG_TEXT_CAPACITY + iniHeader.size() + 1];
+static bool iniResponseInUse = false;
 
 static struct RequestContext_t
 {
@@ -244,10 +255,27 @@ int fs_open_custom(fs_file *file, const char *name)
     }
 
     memset(file, 0, sizeof(fs_file));
-    constexpr etl::string_view iniHeader = "HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                                           "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+    if (ini && iniResponseInUse)
+    {
+        file->data = iniBusyResponse.data();
+        file->len = iniBusyResponse.size();
+        file->index = file->len;
+        file->flags = FS_FILE_FLAGS_HEADER_INCLUDED;
+        return 1;
+    }
+
     const auto responseCapacity = ini ? GATAS::CONFIG_TEXT_CAPACITY + iniHeader.size() : Webserver::MAX_CONTENT_SIZE;
-    file->pextension = ini ? pvPortMalloc(responseCapacity + 1) : mem_malloc(responseCapacity + 1);
+    if (ini)
+    {
+        iniResponseInUse = true;
+        file->pextension = iniResponseBuffer;
+        file->flags = FS_FILE_FLAGS_HEADER_INCLUDED;
+    }
+    else
+    {
+        file->pextension = mem_malloc(responseCapacity + 1);
+    }
+
     if (file->pextension)
     {
         // Get the response and get it's size in the large buffer first
@@ -256,7 +284,6 @@ int fs_open_custom(fs_file *file, const char *name)
         if (ini)
         {
             stream << iniHeader;
-            file->flags = FS_FILE_FLAGS_HEADER_INCLUDED;
         }
         module->getData(stream, pathString);
 
@@ -277,9 +304,9 @@ void fs_close_custom(fs_file *file)
 {
     if (file && file->pextension)
     {
-        if (file->flags & FS_FILE_FLAGS_HEADER_INCLUDED)
+        if (file->pextension == iniResponseBuffer)
         {
-            vPortFree(file->pextension);
+            iniResponseInUse = false;
         }
         else
         {

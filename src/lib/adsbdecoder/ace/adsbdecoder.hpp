@@ -10,7 +10,6 @@
 
 #include "adsbdatacollector.hpp"
 #include "addresscache.hpp"
-#include "localqnh.hpp"
 
 #include "mode-s.hpp"
 
@@ -32,6 +31,12 @@ private:
 private:
     struct
     {
+        // Every decoder input ends in exactly one of processed or dropped.
+        uint32_t framesReceived = 0;
+        // Matches RxDataFrameQueue.framesDispatched for transceiver ingress.
+        uint32_t transceiverFramesReceived = 0;
+        uint32_t framesProcessed = 0;
+        uint32_t framesDropped = 0;
         uint32_t nonDf17 = 0;
         uint32_t crcErrors = 0;
         uint32_t correctedFrames = 0;
@@ -45,7 +50,6 @@ private:
 
     struct SettingReport
     {
-        uint32_t observedSeconds = 0;
         uint32_t count = 0;
         uint16_t tenthsHpa = 0;
     };
@@ -71,11 +75,13 @@ private:
         uint8_t last11[7]{};
         uint8_t last17[14]{};
     } modeS;
-    ADSB::LocalQnh localQnh;
+    uint32_t ownIcao = 0;
+
+    void ownAltitude(int32_t feet);
 
     void modeSData(etl::string_stream &stream) const;
 
-    AddressCache<MAX_ADDRESS_CACHE_SIZE, 15'000'000> ignoredAirplanes; // A quick cache to store all airplanes that we already know we should not track for up to 30 seconds
+    AddressCache<MAX_ADDRESS_CACHE_SIZE, 30'000'000> ignoredAirplanes; // Recheck filtered aircraft after 30 seconds.
     AdsbDataCollector<MAX_PLANES_TRACKED, 5'000'000> adsbDataCollector;
 
     SemaphoreHandle_t mutex;
@@ -118,7 +124,6 @@ private:
     void on_receive(const GATAS::AdapativeRadiusMsg &msg);
 
     void on_receive(const GATAS::RadioRxMsg &msg);
-
     void on_receive(const GATAS::RadioRxManchesterMsg &msg);
 
     void processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors = {});

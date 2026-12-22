@@ -466,9 +466,8 @@ TEST_CASE("Ownship V3 uploads only measured absolute pressure altitude", "[binar
     for (const int32_t metres : {900, -139, 0, -32767, 32767, -32768, 32768})
     {
         uint8_t framed[64] = {};
-        const GATAS::SelectedPressureAltitude sample{static_cast<float>(metres),
-            GATAS::BarometricSource::Internal, GATAS::PressureSource::PressureSensor};
-        const auto size = BinaryMessages::serializeOwnshipPositionV3(framed, sizeof(framed), ownship, sample);
+        const auto size = BinaryMessages::serializeOwnshipPositionV3(
+            framed, sizeof(framed), ownship, static_cast<float>(metres));
         REQUIRE(size > 0);
         uint8_t raw[64] = {};
         REQUIRE(decodeCOBS(framed, size, raw, sizeof(raw)) == rawSize);
@@ -477,15 +476,6 @@ TEST_CASE("Ownship V3 uploads only measured absolute pressure altitude", "[binar
         REQUIRE(raw[26] == static_cast<uint8_t>((static_cast<uint16_t>(expected) >> 8) & 0xff));
         REQUIRE(raw[27] == static_cast<uint8_t>(expected & 0xff));
         REQUIRE(raw[28] == 3);
-    }
-    for (const auto method : {GATAS::PressureSource::Calculated, GATAS::PressureSource::Unavailable})
-    {
-        uint8_t raw[rawSize] = {};
-        etl::bit_stream_writer writer(raw, rawSize, etl::endian::big);
-        BinaryMessages::serializeOwnshipPositionV3(writer, ownship,
-            GATAS::SelectedPressureAltitude{900.0f, GATAS::BarometricSource::External, method});
-        REQUIRE(raw[26] == 0x80);
-        REQUIRE(raw[27] == 0);
     }
     uint8_t raw[rawSize] = {};
     etl::bit_stream_writer writer(raw, rawSize, etl::endian::big);
