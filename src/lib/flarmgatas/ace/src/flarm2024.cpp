@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../flarm2024.hpp"
 #include "flarm/flarm2024packet.hpp"

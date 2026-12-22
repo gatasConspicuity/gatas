@@ -1,5 +1,5 @@
-#include <stdio.h>
-#include <inttypes.h>
+#include <cstdio>
+#include <cinttypes>
 
 #include "etl/string.h"
 #include "pico/stdlib.h"

@@ -2,7 +2,7 @@
 #include "etl/map.h"
 
 /* System. */
-#include <stdio.h>
+#include <cstdio>
 
 /* LWIP. */
 #include "lwipopts.h"

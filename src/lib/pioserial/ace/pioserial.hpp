@@ -1,7 +1,7 @@
 #pragma once
 
 /* System. */
-#include <stdint.h>
+#include <cstdint>
 
 /* PICO. */
 #include "pico/stdlib.h"

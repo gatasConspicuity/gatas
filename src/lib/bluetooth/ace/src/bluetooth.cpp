@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../bluetooth.hpp"
 #include "ace/semaphoreguard.hpp"

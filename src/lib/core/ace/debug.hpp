@@ -15,7 +15,7 @@
 
 #if GATAS_DEBUG == 1
 
-#include <stdio.h>
+#include <cstdio>
 #include "pico.h"
 #include "task.h"
 

@@ -3,7 +3,7 @@
 // #include "flarm_common.hpp"
 
 /* System. */
-#include <stdint.h>
+#include <cstdint>
 #include <algorithm>
 
 ///* PICO. */

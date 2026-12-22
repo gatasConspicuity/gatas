@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 #include "AbstractGnss.hpp"
 
 class L76B : public AbstractGnss, public etl::message_router<L76B>

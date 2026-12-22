@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 #include "debug.hpp"
 #include "pico/sync.h"
 #include "etl/utility.h"

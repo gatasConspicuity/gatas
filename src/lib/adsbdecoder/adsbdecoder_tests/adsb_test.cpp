@@ -2,11 +2,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
-#include "math.h"
+#include <cmath>
 #include <fstream>
 #include <filesystem>
 #include <vector>
-#include <stdio.h>
+#include <cstdio>
 #include "testhelpers.h"
 #include "mockconfig.h"
 #include "semphr.h"

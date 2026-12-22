@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "ace/constants.hpp"
 #include "ace/basemodule.hpp"

@@ -4,7 +4,7 @@
 #include "etl/string_view.h"
 #include "coreutils.hpp"
 #include "debug.hpp"
-#include <inttypes.h>
+#include <cinttypes>
 
 #if GATAS_DEBUG == 1
 

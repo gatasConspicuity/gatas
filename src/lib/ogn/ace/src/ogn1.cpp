@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../ogn1.hpp"
 #include "../ognpacket.hpp"

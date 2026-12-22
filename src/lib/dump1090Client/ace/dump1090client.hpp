@@ -1,7 +1,7 @@
 #pragma once
 
 /* System. */
-#include <stdint.h>
+#include <cstdint>
 
 /* GATAS. */
 #include "ace/constants.hpp"

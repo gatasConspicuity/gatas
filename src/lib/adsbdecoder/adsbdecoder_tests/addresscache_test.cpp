@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
-#include "math.h"
-#include <stdio.h>
+#include <cmath>
+#include <cstdio>
 #include "testhelpers.h"
 #include "mockconfig.h"
 #include "ace/coreutils.hpp"

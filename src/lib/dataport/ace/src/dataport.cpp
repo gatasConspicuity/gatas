@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../dataport.hpp"
 #include "ace/moreutils.hpp"

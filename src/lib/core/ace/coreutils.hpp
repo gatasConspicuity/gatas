@@ -1,8 +1,8 @@
 #pragma once
 
 #include "constants.hpp"
-#include <stdint.h>
-#include <time.h>
+#include <cstdint>
+#include <ctime>
 #include <type_traits>
 
 #include "pico/time.h"

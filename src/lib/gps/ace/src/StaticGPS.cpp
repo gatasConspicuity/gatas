@@ -1,7 +1,7 @@
 #include "../StaticGPS.hpp"
 
 #include <cmath>
-#include <inttypes.h>
+#include <cinttypes>
 #include <ctime>
 
 #include "ace/coreutils.hpp"

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 #include "configstore.hpp"
 /* PICO */
 #include "hardware/flash.h"

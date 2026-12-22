@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "ace/messages.hpp"
 #include "ace/models.hpp"

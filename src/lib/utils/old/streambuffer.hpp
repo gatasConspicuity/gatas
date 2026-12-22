@@ -1,5 +1,5 @@
 #pragma once
-#include <stdint.h>
+#include <cstdint>
 #include <etl/algorithm.h>
 #include <etl/span.h>
 

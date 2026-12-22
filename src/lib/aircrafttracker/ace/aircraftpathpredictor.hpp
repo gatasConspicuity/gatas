@@ -1,8 +1,8 @@
 #pragma once
 
-#include <stdint.h>
-#include <limits.h>
-#include <math.h>
+#include <cstdint>
+#include <climits>
+#include <cmath>
 
 #include "ace/constants.hpp"
 #include "ace/coreutils.hpp"

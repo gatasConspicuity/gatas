@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../gpsdecoder.hpp"
 #include "ace/ownshipstate.hpp"

@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../gatasconnect.hpp"
 #include "ace/coreutils.hpp"

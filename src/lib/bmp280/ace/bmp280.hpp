@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "pico/binary_info.h"
 #include "pico/stdlib.h"
