@@ -5,6 +5,7 @@
 #include <string>
 #include "ace/lr2021.hpp"
 #include "ace/sx1262.hpp"
+#include "ace/poolallocator.hpp"
 #include "../../radiotuner/ace/countryregulations_v2.hpp"
 #include "../lr2021driver/inc/lr20xx_hal.h"
 #include "mockconfig.h"
@@ -212,7 +213,7 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
     REQUIRE(command(0x0281) == std::vector<uint8_t>{2, 0x81, 0, 0x1e, 0x84, 0x80, 0, 0, 0});
     REQUIRE(command(0x0282) == std::vector<uint8_t>{2, 0x82, 0, 16, 0, 0, 28, 0});
     REQUIRE(command(0x0284) == std::vector<uint8_t>{2, 0x84, 0, 0, 0, 0, 0x80});
-    REQUIRE(command(0x0288) == std::vector<uint8_t>{2, 0x88, 0x02, 0x85, 15, 0, 0});
+    REQUIRE(command(0x0288) == std::vector<uint8_t>{2, 0x88, 0xa9, 0x02, 15, 0, 0x20});
     REQUIRE(std::vector<uint8_t>{2, 0x1a, 13} == command(0x021a));
     for (const auto &write : RadioTest::writes)
     {
@@ -359,7 +360,7 @@ TEST_CASE("LR2021 queues a full ADS-B FIFO burst with room for Manchester decodi
     RadioTest::reset();
     lrReply({0, 28, 80, 80, 0, 0});
     lrReply({1, 0}); // 256 bytes contain nine captures and four trailing bytes.
-    // After Manchester decoding and OOK inversion the first byte is 0 through 8.
+    // Before the queue restores the consumed DF17 bits, the first decoded bytes are 0 through 8.
     for (uint8_t low : {0x55, 0x56, 0x59, 0x5a, 0x65, 0x66, 0x69, 0x6a, 0x95})
     {
         RadioTest::response.insert(RadioTest::response.end(), {0x55, low});
@@ -377,7 +378,8 @@ TEST_CASE("LR2021 queues a full ADS-B FIFO burst with room for Manchester decodi
         {
             REQUIRE(GATAS::ConspicuityProtocol::ADSB == msg.protocol);
             REQUIRE(14 == msg.lengthBytes);
-            REQUIRE(frames == msg.frame.get()[0]);
+            REQUIRE(0x80 == msg.frame.get()[0]);
+            REQUIRE(frames * 0x10 == msg.frame.get()[1]);
             ++frames;
         }
         void on_receive_unknown(const etl::imessage &) {}
@@ -385,9 +387,42 @@ TEST_CASE("LR2021 queues a full ADS-B FIFO burst with room for Manchester decodi
     f.bus.subscribe(receiver);
     REQUIRE(GATAS::PostConstruct::OK == f.queue.postConstruct());
     REQUIRE(nullptr != RadioTest::createdTask);
-    REQUIRE_THROWS_AS(RadioTest::createdTask(&f.queue), RadioTest::EndTask);
+    bool taskDrained = false;
+    try
+    {
+        RadioTest::createdTask(&f.queue);
+    }
+    catch (const RadioTest::EndTask &)
+    {
+        taskDrained = true;
+    }
+    REQUIRE(taskDrained);
     f.bus.unsubscribe(receiver);
     REQUIRE(9 == receiver.frames);
+}
+
+TEST_CASE("RX frame queue counts a frame rejected when the queue is full")
+{
+    Fixture f;
+    auto &pool = BaseModule::getGlobalPool();
+    for (size_t i = 0; i <= GATAS::RX_FRAME_QUEUE_SIZE; ++i)
+    {
+        auto data = static_cast<uint8_t *>(pool.alloc(28));
+        REQUIRE(data != nullptr);
+        GATAS::DataFrame frame{.epochSeconds = 0,
+                               .frequency = 1'090'000'000,
+                               .config = &CountryRegulations::PROTOCOL_ADSB,
+                               .frame = {pool, data},
+                               .length = 28,
+                               .rssidBm = -50};
+        REQUIRE((i < GATAS::RX_FRAME_QUEUE_SIZE) == f.queue.push(etl::move(frame)));
+    }
+
+    etl::string<256> status;
+    etl::string_stream stream(status);
+    f.queue.getData(stream, etl::string_view{});
+    REQUIRE(status.find("\"queueFull:err\":\"1\"") != status.npos);
+    REQUIRE(status.find("\"queueDepth:k\":\"9\"") != status.npos);
 }
 
 TEST_CASE("LR2021 drains fixed GFSK captures without consuming a partial packet")
@@ -1087,6 +1122,7 @@ public:
     using Sx1262::receiveLORAPacket;
     void attachQueue(RxDataFrameQueue &queue) { rxDataFrameQueue = &queue; }
     uint32_t received() const { return statistics.receivedPackets; }
+    uint32_t rxFrameAllocFailures() const { return statistics.rxFrameAllocFailures; }
     bool pendingReceive() { const auto irq = readIrq(); return irq && (irq->events & IRQ_RX_DONE); }
     void configure(const GATAS::RadioParameters &parameters, bool tx, uint8_t length)
     {
@@ -1202,10 +1238,11 @@ TEST_CASE("LR2021 programs OOK from the link settings independently of protocol"
     link.configuredProtocol = GATAS::ConspicuityProtocol::OGN;
     link.packetLength = 7;
     link.ookPreamble = 0x1234;
+    link.ookDf17Detector = false;
     f.radio.configure({&link, &rf, rf.baseFrequency, 0}, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(14 == command(0x0282).at(6));
-    REQUIRE(std::vector<uint8_t>{2, 0x88, 0x12, 0x34, 15, 0, 0} == command(0x0288));
+    REQUIRE(std::vector<uint8_t>{2, 0x88, 0x12, 0x34, 15, 0, 0x20} == command(0x0288));
 }
 
 TEST_CASE("SX1262 still configures Manchester packet length and RX sync after extraction")
@@ -1399,6 +1436,35 @@ TEST_CASE("SX1262 GFSK ignores the unused hardware CRC counter")
     REQUIRE(RadioTest::response.size() == RadioTest::responseOffset);
 }
 
+TEST_CASE("SX1262 counts a valid RX frame dropped when the shared pool is exhausted")
+{
+    Fixture f;
+    TestSx1262 sx(f.bus, f.spi);
+    sx.attachQueue(f.queue);
+    sx.configure(parameters, false, 0);
+    sx.listen();
+    RadioTest::reset();
+
+    auto &pool = BaseModule::getGlobalPool();
+    std::vector<PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t>> reserved;
+    for (const size_t blockSize : {32, 64, 160, 300})
+    {
+        while (auto data = static_cast<uint8_t *>(pool.alloc(blockSize)))
+        {
+            reserved.emplace_back(pool, data);
+        }
+    }
+    REQUIRE(20 == reserved.size());
+
+    sxCapture(1, 1, 54);
+    sx.receiveGFSKPacket();
+
+    REQUIRE_FALSE(sx.hasHalError());
+    REQUIRE(0 == sx.received());
+    REQUIRE(1 == sx.rxFrameAllocFailures());
+    REQUIRE(RadioTest::response.size() == RadioTest::responseOffset);
+}
+
 TEST_CASE("failed transceivers can be deleted through BaseModule while preserving failure status")
 {
     BaseModule::registerModules(radioModules);
@@ -1499,7 +1565,9 @@ TEST_CASE("LR2021 delivers a padded DF11 capture then DF17 without a prefix or F
 {
     Fixture f;
     const auto &slot = CountryRegulations::ADSB_RX_TIMESLOT;
-    f.radio.configure({&slot.radioConfig, &slot.rfConfig, slot.rfConfig.baseFrequency, 0}, false, 0);
+    auto profile = slot.radioConfig;
+    profile.ookDf17Detector = false;
+    f.radio.configure({&profile, &slot.rfConfig, slot.rfConfig.baseFrequency, 0}, false, 0);
     f.radio.listen();
     RadioTest::reset();
     lrReply({0, 28, 80, 80, 0, 0});
@@ -1546,7 +1614,16 @@ TEST_CASE("LR2021 delivers a padded DF11 capture then DF17 without a prefix or F
     } receiver;
     f.bus.subscribe(receiver);
     REQUIRE(f.queue.postConstruct() == GATAS::PostConstruct::OK);
-    REQUIRE_THROWS_AS(RadioTest::createdTask(&f.queue), RadioTest::EndTask);
+    bool taskDrained = false;
+    try
+    {
+        RadioTest::createdTask(&f.queue);
+    }
+    catch (const RadioTest::EndTask &)
+    {
+        taskDrained = true;
+    }
+    REQUIRE(taskDrained);
     f.bus.unsubscribe(receiver);
     REQUIRE(receiver.count == 2);
     REQUIRE(std::equal(shortReply, shortReply + 7, receiver.frames[0]));

@@ -413,6 +413,10 @@ void Sx1262::receivePacket()
         const uint8_t length = buffer.pld_len_in_bytes;
         valid = valid && lastRadioParameters.config->validRxLength(length);
         auto data = valid ? static_cast<uint8_t *>(getGlobalPool().alloc(length)) : nullptr;
+        if (valid && data == nullptr)
+        {
+            ++statistics.rxFrameAllocFailures;
+        }
         GATAS::DataFrame frame{
             .epochSeconds = CoreUtils::secondsSinceEpoch(),
             .frequency = lastRadioParameters.hopFrequency,
