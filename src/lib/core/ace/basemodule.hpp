@@ -102,7 +102,7 @@ public:
      * Remove this function and delete failed modules unconditionally once all modules
      * support deletion. This does not indicate support for unloading a running module.
      */
-    virtual bool canDelete() const
+    virtual bool cannotDelete() const
     {
         return false;
     }

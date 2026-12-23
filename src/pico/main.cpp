@@ -341,7 +341,7 @@ static bool load(const etl::string_view str, etl::imessage_bus &bus, Configurati
     else
     {
         BaseModule::setModuleStatus(str, result);
-        if (module->canDelete())
+        if (!module->cannotDelete())
         {
             printf("-> Deleting reason [%s] ", postConstructToString(result));
             delete module;
@@ -358,7 +358,14 @@ static void loadModules(void *arg)
 
     CoreUtils::init();
     ownshipState.init(CoreUtils::sharedSpinLock());
-    config.postConstruct();
+    const auto configResult = config.postConstruct();
+    if (configResult != GATAS::PostConstruct::OK)
+    {
+        printf("Configuration initialization failed [%s]; stopping startup\n", postConstructToString(configResult));
+        BaseModule::setModuleStatus(Configuration::NAME, configResult);
+        vTaskDelete(nullptr);
+        return;
+    }
     config.start();
 
     const int statusPin = config.hardwareValue(-1, "port5", "ledPin");

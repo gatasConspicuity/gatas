@@ -49,13 +49,6 @@ public:
     {
     }
 
-    // Safe only after failed postConstruct(), before start().
-    // The TCP client starts on a Wi-Fi event after the module subscribes.
-    bool canDelete() const override
-    {
-        return true;
-    }
-
     virtual ~Dump1090Client() = default;
 
     virtual GATAS::PostConstruct postConstruct() override;

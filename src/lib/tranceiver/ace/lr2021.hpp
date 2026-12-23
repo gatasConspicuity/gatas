@@ -68,11 +68,6 @@ public:
     // Register and schedule the LR2021 without running its hardware driver.
     static constexpr bool SCHEDULER_ONLY = false;
 
-    bool canDelete() const override
-    {
-        return true;
-    }
-
     static constexpr etl::array<etl::string_view, 4>
         NAMES{
             "Lr2021_0", "Lr2021_1", "Lr2021_2", "Lr2021_3"};

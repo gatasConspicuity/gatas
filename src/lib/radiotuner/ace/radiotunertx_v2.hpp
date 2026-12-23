@@ -87,12 +87,6 @@ public:
     {
         (void)config;
     }
-    // Safe only after failed postConstruct(), before start().
-    // Failure means no task was created; subscriptions begin in start().
-    bool canDelete() const override
-    {
-        return true;
-    }
 
     virtual ~RadioTunerTx() = default;
 

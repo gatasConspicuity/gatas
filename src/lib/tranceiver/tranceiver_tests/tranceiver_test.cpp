@@ -862,7 +862,7 @@ TEST_CASE("failed transceivers can be deleted through BaseModule while preservin
     xSemaphoreTakeValue = pdTRUE;
     etl::message_bus<8> bus;
     Config config(bus);
-    REQUIRE_FALSE(static_cast<const BaseModule &>(config).canDelete());
+    REQUIRE_FALSE(static_cast<const BaseModule &>(config).cannotDelete());
 
     BaseModule *module = nullptr;
     auto name = Sx1262::NAMES[0];
@@ -882,7 +882,7 @@ TEST_CASE("failed transceivers can be deleted through BaseModule while preservin
     const auto result = module->postConstruct();
     REQUIRE(result != GATAS::PostConstruct::OK);
     BaseModule::setModuleStatus(name, result);
-    REQUIRE(module->canDelete());
+    REQUIRE(!module->cannotDelete());
     delete module;
     REQUIRE(BaseModule::moduleStatus(BaseModule::moduleIndex(name)).module == nullptr);
     REQUIRE(BaseModule::moduleStatus(BaseModule::moduleIndex(name)).result == result);

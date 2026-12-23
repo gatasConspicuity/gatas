@@ -97,13 +97,6 @@ public:
         getConfiguration(config);
     }
 
-    // Safe only after failed postConstruct(), before start().
-    // Failure precedes decoder setup and leaves no allocated mutex.
-    bool canDelete() const override
-    {
-        return true;
-    }
-
     virtual ~ADSBDecoder()
     {
     }

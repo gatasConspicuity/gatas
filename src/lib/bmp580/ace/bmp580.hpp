@@ -32,7 +32,6 @@ public:
     static constexpr etl::string_view NAME = "Bmp580";
 
     Bmp580(etl::imessage_bus &bus, const Configuration &config, GATAS::OwnshipState &ownshipState);
-    bool canDelete() const override { return true; }
     GATAS::PostConstruct postConstruct() override;
     void start() override;
     void getData(etl::string_stream &stream, const etl::string_view path) const override;

@@ -172,12 +172,6 @@ public:
         configuredProtocols = config.gaTasConfig().protocols;
         currentZone.set(CountryRegulations::Zone::ZONE0);
     }
-    // Safe only after failed postConstruct(), before start().
-    // Failure leaves no task; the member EventSync releases its event group.
-    bool canDelete() const override
-    {
-        return true;
-    }
 
     virtual ~RadioTunerRx() = default;
 

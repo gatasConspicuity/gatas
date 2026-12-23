@@ -76,13 +76,6 @@ public:
                                                           static_cast<int32_t>(MAX_IGNORE_DISTANCE)));
     }
 
-    // Safe only after failed postConstruct(), before start().
-    // The only failure is mutex allocation; protocol callbacks remain member-owned.
-    bool canDelete() const override
-    {
-        return true;
-    }
-
     virtual ~FanetAce() = default;
 
     virtual GATAS::PostConstruct postConstruct() override;

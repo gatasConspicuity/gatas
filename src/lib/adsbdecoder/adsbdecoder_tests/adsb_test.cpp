@@ -496,7 +496,7 @@ TEST_CASE("failed ADSB decoder can be deleted without leaving a registered modul
     xSemaphoreCreateMutexValue = previousMutex;
 
     REQUIRE(result == GATAS::PostConstruct::MUTEX_ERROR);
-    REQUIRE(module->canDelete());
+    REQUIRE(!module->cannotDelete());
     BaseModule::setModuleStatus(ADSBDecoder::NAME, result);
     delete module;
 

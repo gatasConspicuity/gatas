@@ -143,9 +143,6 @@ protected:
     bool waitBusy(uint16_t minimumDelay) const;
 
 public:
-    bool canDelete() const override {
-        return true;
-    }
 
     static constexpr etl::array<etl::string_view, 4>
     NAMES{
