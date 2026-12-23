@@ -443,8 +443,8 @@ GATAS::ConfigString AbstractTransceiver::hardwareConfigPath(const Configuration 
     return path.is_truncated() ? GATAS::ConfigString{} : path;
 }
 
-int AbstractTransceiver::readHardwareValue(const Configuration &config, etl::string_view name,
-                                         etl::string_view key, int defaultValue)
+int32_t AbstractTransceiver::readHardwareValue(const Configuration &config, etl::string_view name,
+                                               etl::string_view key, int32_t defaultValue)
 {
     const auto path = hardwareConfigPath(config, name);
     return path.empty() ? defaultValue : config.valueByPath(defaultValue, path, key);

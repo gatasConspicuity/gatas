@@ -25,14 +25,14 @@ namespace ADSB
         return mode_s_checksum(packet.data(), static_cast<int>(packet.size() * 8)) ^ readParity(packet);
     }
 
-    inline uint32_t bitSyndrome(uint8_t bit, int bits)
+    inline uint32_t bitSyndrome(uint8_t bit, uint8_t bits)
     {
         if ((bits != 56 && bits != 112) || bit >= bits)
         {
             return 0;
         }
 
-        const int offset = (bits == 112) ? 0 : 112 - 56;
+        const uint8_t offset = (bits == 112) ? 0 : 112 - 56;
         uint32_t syndrome = mode_s_checksum_table[bit + offset];
         if (bit >= bits - 24)
         {
@@ -52,7 +52,7 @@ namespace ADSB
     // Corrects only bits flagged as Manchester decoding errors. Returns the
     // number of flipped bits, zero for an already-valid packet, or -1 if no
     // checksum-valid candidate was found.
-    inline int Correct(etl::span<uint8_t> packet, etl::span<const uint8_t> packetErrors)
+    inline int8_t Correct(etl::span<uint8_t> packet, etl::span<const uint8_t> packetErrors)
     {
         if ((packet.size() != 7 && packet.size() != MAX_MODE_S_PACKET_BYTES) ||
             packetErrors.size() != packet.size())
@@ -93,7 +93,7 @@ namespace ADSB
         }
 
         uint32_t bitSyndromes[MAX_CORRECTABLE_BITS]{};
-        const int packetBits = static_cast<int>(packet.size() * 8);
+        const uint8_t packetBits = static_cast<uint8_t>(packet.size() * 8);
         for (size_t i = 0; i < errorBitCount; ++i)
         {
             bitSyndromes[i] = bitSyndrome(errorBitIndices[i], packetBits);
@@ -120,7 +120,7 @@ namespace ADSB
                 }
 
                 uint32_t bits = grayCode;
-                int correctedBits = 0;
+                uint8_t correctedBits = 0;
                 size_t errorIndex = 0;
                 while (bits != 0)
                 {
@@ -129,7 +129,7 @@ namespace ADSB
                         const uint8_t bitIndex = errorBitIndices[errorIndex];
                         candidate[bitIndex >> 3] ^= static_cast<uint8_t>(0x80u >> (bitIndex & 7));
                     }
-                    correctedBits += static_cast<int>(bits & 1u);
+                    correctedBits += static_cast<uint8_t>(bits & 1u);
                     bits >>= 1;
                     ++errorIndex;
                 }
@@ -140,7 +140,7 @@ namespace ADSB
                     {
                         packet[i] = candidate[i];
                     }
-                    return correctedBits;
+                    return static_cast<int8_t>(correctedBits);
                 }
             }
 

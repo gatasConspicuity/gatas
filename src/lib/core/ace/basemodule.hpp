@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "constants.hpp"
 #include "models.hpp"
 #include "semaphoreguard.hpp"
@@ -328,11 +330,28 @@ public:
     virtual bool hasSection(etl::string_view path) const = 0;
 
     virtual bool deleteData(const etl::string_view fullPath) = 0;
-    virtual int valueByPath(int defaultValue, const etl::string_view pathToValue, const etl::string_view key) const = 0;
-    int valueByPath(int defaultValue, const etl::string_view pathToValue) const
+    virtual int32_t valueByPath(int32_t defaultValue, const etl::string_view pathToValue, const etl::string_view key) const = 0;
+    int32_t valueByPath(int32_t defaultValue, const etl::string_view pathToValue) const
     {
         return valueByPath(defaultValue, pathToValue, "");
     };
+
+    etl::optional<int32_t> valueByPathMinMax(int32_t defaultValue, int32_t minimum, int32_t maximum,
+                                             const etl::string_view pathToValue, const etl::string_view key) const
+    {
+        // Defaults must also be in range. An out-of-range stored value returns nullopt.
+        if (minimum > maximum || defaultValue < minimum || defaultValue > maximum)
+        {
+            return etl::nullopt;
+        }
+        const int32_t value = valueByPath(defaultValue, pathToValue, key);
+        return value < minimum || value > maximum ? etl::optional<int32_t>{} : etl::optional<int32_t>{value};
+    }
+    etl::optional<int32_t> valueByPathMinMax(int32_t defaultValue, int32_t minimum, int32_t maximum,
+                                             const etl::string_view pathToValue) const
+    {
+        return valueByPathMinMax(defaultValue, minimum, maximum, pathToValue, "");
+    }
 
     virtual float floatValueByPath(float defaultValue, const etl::string_view pathToValue, const etl::string_view key) const = 0;
     float floatValueByPath(float defaultValue, const etl::string_view pathToValue) const
@@ -368,16 +387,24 @@ public:
         return path;
     }
 
-    int hardwareValue(int fallback, etl::string_view module, etl::string_view key) const
+    int32_t hardwareValue(int32_t fallback, etl::string_view module, etl::string_view key) const
     {
         const auto path = hardwarePath(module);
         return path.empty() ? fallback : valueByPath(fallback, path, key);
     }
 
+    etl::optional<int32_t> hardwareValueMinMax(int32_t fallback, int32_t minimum, int32_t maximum,
+                                               etl::string_view module, etl::string_view key) const
+    {
+        const auto path = hardwarePath(module);
+        return path.empty() ? (fallback >= minimum && fallback <= maximum ? etl::optional<int32_t>{fallback} : etl::optional<int32_t>{})
+                            : valueByPathMinMax(fallback, minimum, maximum, path, key);
+    }
+
     uint8_t hardwarePin(etl::string_view module, etl::string_view key) const
     {
-        const int value = hardwareValue(UINT8_MAX, module, key);
-        return value >= 0 && value < UINT8_MAX ? static_cast<uint8_t>(value) : UINT8_MAX;
+        const auto value = hardwareValueMinMax(UINT8_MAX, 0, UINT8_MAX - 1, module, key);
+        return value ? static_cast<uint8_t>(*value) : UINT8_MAX;
     }
 
     uint8_t hardwareSpiDevice(etl::string_view module) const

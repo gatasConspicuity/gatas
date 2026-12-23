@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <cstdio>
 
 #include "configstore.hpp"
@@ -95,7 +96,7 @@ public:
 
     bool hasSection(etl::string_view path) const override;
 
-    virtual int valueByPath(int defaultValue, const etl::string_view pathToValue, const etl::string_view key) const override;
+    int32_t valueByPath(int32_t defaultValue, const etl::string_view pathToValue, const etl::string_view key) const override;
 
     virtual float floatValueByPath(float defaultValue, const etl::string_view pathToValue, const etl::string_view key) const override;
 

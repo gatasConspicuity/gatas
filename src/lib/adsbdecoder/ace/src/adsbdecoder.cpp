@@ -154,7 +154,7 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
     }
 
     const bool radio = msg.ingress == GATAS::TrafficIngress::Transceiver && errors.size() == length;
-    int repair = -1;
+    int8_t repair = -1;
     // Only flagged bits can be corrected. Keep candidates with a damaged DF field.
     uint8_t correctedData[GATAS::MAX_MODE_S_MESSAGE_LENGTH];
     const uint8_t differingBits = (data[0] ^ (17u << 3)) & 0xf8;
@@ -387,7 +387,7 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
             }
             if (mm.vert_rate != 0)
             {
-                const int rateFpm = (mm.vert_rate - 1) * 64;
+                const int32_t rateFpm = (mm.vert_rate - 1) * 64;
                 adsbDataCollector.current().verticalRateFpm = mm.vert_rate_sign ? -rateFpm : rateFpm;
             }
             // Only ground-vector reports supply true ground track.

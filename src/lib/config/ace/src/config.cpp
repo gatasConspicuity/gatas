@@ -459,7 +459,7 @@ bool Config::isDirty() const
     return dirty;
 }
 
-int Config::valueByPath(int defaultValue, const etl::string_view path, const etl::string_view key) const
+int32_t Config::valueByPath(int32_t defaultValue, const etl::string_view path, const etl::string_view key) const
 {
     if (path == "config" && key == "_dirty")
     {
@@ -481,14 +481,14 @@ int Config::valueByPath(int defaultValue, const etl::string_view path, const etl
             {
                 if (i++ == index.value())
                 {
-                    const auto value = etl::to_arithmetic<int>(*port);
+                    const auto value = etl::to_arithmetic<int32_t>(*port);
                     return value ? value.value() : defaultValue;
                 }
             }
         }
         return defaultValue;
     }
-    return descend(valueView(path), key).as<int>().value_or(defaultValue);
+    return descend(valueView(path), key).as<int32_t>().value_or(defaultValue);
 }
 
 float Config::floatValueByPath(float defaultValue, const etl::string_view path, const etl::string_view key) const

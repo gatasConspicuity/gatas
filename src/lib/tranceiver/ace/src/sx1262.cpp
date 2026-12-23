@@ -20,7 +20,10 @@
 void Sx1262::enterDisabledState(uint8_t index, const Configuration &config)
 {
     auto csPin = config.hardwarePin(NAMES[index], "cs");
-    if (csPin >= NUM_BANK0_GPIOS) { return; }
+    if (csPin >= NUM_BANK0_GPIOS)
+    {
+        return;
+    }
     gpio_init(csPin);
     gpio_put(csPin, 1);
     gpio_set_dir(csPin, GPIO_OUT);
@@ -89,7 +92,7 @@ void Sx1262::radioInit()
 }
 
 void Sx1262::configureRadio(const GATAS::RadioParameters &newParameters,
-                             RadioDirection direction, uint8_t payloadLength)
+                            RadioDirection direction, uint8_t payloadLength)
 {
     GATAS_ASSERT(newParameters.config != nullptr && newParameters.frequency != nullptr, "Invalid radio parameters");
     GATAS_ASSERT(!newParameters.config->isIdle(), "Cannot configure radio for NONE");
@@ -483,7 +486,10 @@ AbstractTransceiver::RadioStatus Sx1262::standBy(Standby mode)
 etl::optional<AbstractTransceiver::Irq> Sx1262::readIrq()
 {
     sx126x_irq_mask_t raw = 0;
-    if (sx126x_get_irq_status(this, &raw) != SX126X_STATUS_OK) { return etl::nullopt; }
+    if (sx126x_get_irq_status(this, &raw) != SX126X_STATUS_OK)
+    {
+        return etl::nullopt;
+    }
     uint8_t events = 0;
     if (raw & SX126X_IRQ_RX_DONE)
     {
@@ -494,8 +500,14 @@ etl::optional<AbstractTransceiver::Irq> Sx1262::readIrq()
     {
         events |= IRQ_RX_DONE;
     }
-    if (raw & SX126X_IRQ_TX_DONE) { events |= IRQ_TX_DONE; }
-    if (raw & SX126X_IRQ_TIMEOUT) { events |= IRQ_TIMEOUT; }
+    if (raw & SX126X_IRQ_TX_DONE)
+    {
+        events |= IRQ_TX_DONE;
+    }
+    if (raw & SX126X_IRQ_TIMEOUT)
+    {
+        events |= IRQ_TIMEOUT;
+    }
     return Irq{raw, events};
 }
 

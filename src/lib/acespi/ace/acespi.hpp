@@ -28,6 +28,12 @@
 class AceSpi : public SpiModule, public etl::message_router<AceSpi>
 {
 private:
+    static uint8_t configuredSpi(const Configuration &config, etl::string_view name)
+    {
+        const auto value = config.hardwareValueMinMax(-1, 0, 1, name, "spiNum");
+        return value ? static_cast<uint8_t>(*value) : UINT8_MAX;
+    }
+
     /**
      * Reset all attached devices that is using the rst pin
      */
@@ -39,7 +45,7 @@ private:
     const uint8_t mosi;
     const uint8_t miso;
     const uint8_t rst;
-    const int spi;
+    const uint8_t spi;
     uint8_t lastBusFrequency;
     SemaphoreHandle_t mutex;
 public:
@@ -52,7 +58,7 @@ public:
           mosi(config.hardwarePin(NAMES[device], "mosi")),
           miso(config.hardwarePin(NAMES[device], "miso")),
           rst(config.hardwarePin(NAMES[device], "rst")),
-          spi(config.hardwareValue(-1, NAMES[device], "spiNum")),
+          spi(configuredSpi(config, NAMES[device])),
           lastBusFrequency(GATAS_SPI_DEFAULT_BUS_FREQUENCY), mutex(nullptr)
     {
     }

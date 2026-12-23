@@ -71,8 +71,9 @@ public:
     FanetAce(etl::imessage_bus &bus, const Configuration &config, const GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME), protocol(this), distanceIgnore(DEFAULT_IGNORE_DISTANCE), ownshipState(ownshipState_), gaTasConfiguration(CoreUtils::sharedSpinLock(), config.gaTasConfig())
     {
         protocol.ownAddress(FANET::Address{config.gaTasConfig().conspicuity.icaoAddress});
-        uint32_t di = config.valueByPath(DEFAULT_IGNORE_DISTANCE, NAME, "distanceIgnore");
-        distanceIgnore = etl::clamp(di, static_cast<uint32_t>(0), MAX_IGNORE_DISTANCE);
+        const int32_t configuredDistance = config.valueByPath(DEFAULT_IGNORE_DISTANCE, NAME, "distanceIgnore");
+        distanceIgnore = static_cast<uint32_t>(etl::clamp(configuredDistance, int32_t{0},
+                                                          static_cast<int32_t>(MAX_IGNORE_DISTANCE)));
     }
 
     // Safe only after failed postConstruct(), before start().

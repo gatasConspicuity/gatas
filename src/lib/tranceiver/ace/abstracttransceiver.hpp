@@ -106,8 +106,8 @@ protected:
     static void taskTrampoline(void *);
     void radioTask(void *);
     static GATAS::ConfigString hardwareConfigPath(const Configuration &, etl::string_view name);
-    static int readHardwareValue(const Configuration &, etl::string_view name,
-                                 etl::string_view key, int defaultValue);
+    static int32_t readHardwareValue(const Configuration &, etl::string_view name,
+                                     etl::string_view key, int32_t defaultValue);
 
 public:
     AbstractTransceiver(etl::imessage_bus &bus, const RadioPins &pins, uint8_t number,

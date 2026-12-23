@@ -29,7 +29,7 @@ public:
     GATAS::ConfigString capabilities = "[Gfsk868,Lora868,Gfsk915]";
     std::map<std::string, int> values;
     mutable std::vector<std::string> valueReads;
-    int valueByPath(int fallback, etl::string_view name, etl::string_view key) const override
+    int32_t valueByPath(int32_t fallback, etl::string_view name, etl::string_view key) const override
     {
         const auto path = std::string(name.data(), name.size()) + "/" + std::string(key.data(), key.size());
         valueReads.push_back(path);
@@ -104,7 +104,7 @@ public:
     bool serviceIrq() { return readIrq().has_value(); }
     uint32_t received() const { return statistics.receivedPackets; }
     uint32_t offset() const { return offsetHz; }
-    static int hardwareValue(const Configuration &config, etl::string_view name, etl::string_view key, int fallback)
+    static int32_t hardwareValue(const Configuration &config, etl::string_view name, etl::string_view key, int32_t fallback)
     {
         return readHardwareValue(config, name, key, fallback);
     }

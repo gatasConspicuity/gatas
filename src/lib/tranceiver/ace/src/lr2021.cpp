@@ -25,23 +25,27 @@ bool Lr2021::check(lr20xx_status_t status)
 
 bool Lr2021::selectAntenna(bool use1090Antenna)
 {
-    if (antDio == -1)
+    if (antDio == NO_DIO)
     {
         return true;
     }
-    const int level = ant868Level ^ static_cast<int>(use1090Antenna);
+    const uint8_t level = ant868Level ^ static_cast<uint8_t>(use1090Antenna);
     const auto function = level == 0 ? LR20XX_SYSTEM_DIO_FUNC_GPIO_LOW : LR20XX_SYSTEM_DIO_FUNC_GPIO_HIGH;
     return check(lr20xx_system_set_dio_function(this, static_cast<lr20xx_system_dio_t>(antDio), function,
-                                               LR20XX_SYSTEM_DIO_DRIVE_NONE));
+                                                LR20XX_SYSTEM_DIO_DRIVE_NONE));
 }
 
 bool Lr2021::initializeRadio()
 {
-    const auto validDio = [](int dio)
-    { return dio >= 5 && dio <= 11; };
-    if (!validDio(irqDio) || tcxoVoltage < -1 || tcxoVoltage > 7 || tcxoStartupUs < 0 || tcxoStartupUs > 100000 ||
-        ookBoost < 0 || ookBoost > LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_7 ||
-        (antDio != -1 && (!validDio(antDio) || antDio == irqDio || (ant868Level != 0 && ant868Level != 1))))
+    const auto validDio = [](uint8_t dio)
+    {
+        return dio >= 5 && dio <= 11;
+    };
+
+    if (!validDio(irqDio) || (tcxoVoltage != CRYSTAL_TCXO && tcxoVoltage > 7) || tcxoStartupUs < 0 || tcxoStartupUs > 100000 ||
+        ookBoost > LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_7 ||
+        (antDio != NO_DIO && (!validDio(antDio) || antDio == irqDio || ant868Level > 1)) ||
+        (antDio == NO_DIO && ant868Level != NO_DIO && ant868Level > 1))
     {
         GATAS_WARN("Invalid LR2021 board configuration");
         return false;
@@ -76,7 +80,7 @@ bool Lr2021::initializeRadio()
         return false;
     }
     lr20xx_system_errors_t preTcxoErrors = 0;
-    if (tcxoVoltage >= 0)
+    if (tcxoVoltage != CRYSTAL_TCXO)
     {
         if (!check(lr20xx_system_get_errors(this, &preTcxoErrors)))
         {
@@ -148,7 +152,7 @@ bool Lr2021::initializeRadio()
 
 uint8_t Lr2021::readOokGain(const Configuration &config, etl::string_view name)
 {
-    const int gain = config.valueByPath(LR20XX_RADIO_COMMON_GAIN_STEP_G13, name, "ookGain");
+    const int32_t gain = config.valueByPath(LR20XX_RADIO_COMMON_GAIN_STEP_G13, name, "ookGain");
     if (gain < LR20XX_RADIO_COMMON_GAIN_STEP_AUTO || gain > LR20XX_RADIO_COMMON_GAIN_STEP_G13)
     {
         return LR20XX_RADIO_COMMON_GAIN_STEP_G13;

@@ -11,7 +11,7 @@ namespace
     public:
         bool legacyEnabled = false;
         explicit LegacyBridgeConfig(etl::imessage_bus &bus) : MockConfig(bus) {}
-        int valueByPath(int fallback, const etl::string_view section, const etl::string_view key) const override
+        int32_t valueByPath(int32_t fallback, const etl::string_view section, const etl::string_view key) const override
         {
             if (section == "GatasConnect" && key == "enableGdl90Bridge")
             {

@@ -37,7 +37,7 @@ void GDLoverUDP::getConfigurationNoMutex(const Configuration &config)
             path.clear();
             etl::string_stream stream(path);
             stream << etl::make_string("defaultPorts/") << i;
-            const int port = config.valueByPath(0, NAME, path);
+            const int32_t port = config.valueByPath(0, NAME, path);
             if (port > 0 && port <= UINT16_MAX)
             {
                 newPorts.insert(static_cast<uint16_t>(port));

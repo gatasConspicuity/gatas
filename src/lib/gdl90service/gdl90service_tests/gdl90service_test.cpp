@@ -402,7 +402,7 @@ TEST_CASE("GDL90 defaults to MSL and supports explicit pressure-only mode", "[gd
     {
         using MockConfig::MockConfig;
         etl::optional<bool> savedFallback;
-        int valueByPath(int defaultValue, etl::string_view path, etl::string_view key) const override
+        int32_t valueByPath(int32_t defaultValue, etl::string_view path, etl::string_view key) const override
         {
             if (path == Gdl90Service::NAME && key == "mslAltFallback")
             {

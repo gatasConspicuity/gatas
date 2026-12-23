@@ -32,8 +32,8 @@
 
 class ADSLAce : public BaseModule, ADSL::Connector, public etl::message_router<ADSLAce, GATAS::RadioRxManchesterMsg, GATAS::RadioRxMsg, GATAS::EgressAircraftPositionsMsg, GATAS::RadioTxPositionRequestMsg, GATAS::GpsStatsMsg>
 {
-    static constexpr int DEFAULT_IGNORE_DISTANCE = 25000;
-    static constexpr int MAX_IGNORE_DISTANCE = 100000;
+    static constexpr int32_t DEFAULT_IGNORE_DISTANCE = 25000;
+    static constexpr int32_t MAX_IGNORE_DISTANCE = 100000;
 
     friend class message_router;
     mutable struct

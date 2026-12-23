@@ -138,7 +138,7 @@ TEST_CASE("ADSBDecoder loads and refreshes the configured altitude filters")
         int below = 800;
         mutable unsigned reads = 0;
 
-        int valueByPath(int fallback, etl::string_view section, etl::string_view key) const override
+        int32_t valueByPath(int32_t fallback, etl::string_view section, etl::string_view key) const override
         {
             if (section == ADSBDecoder::NAME && key == "filterAbove")
             {
