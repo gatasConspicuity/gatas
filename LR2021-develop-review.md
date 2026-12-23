@@ -6,23 +6,11 @@ Reviewed LR2021 at `7086c33ebd73d3c23ab18e6a74bb410443f5f787` against develop at
 
 | Severity | Finding | Current status |
 |---|---|---|
-| P1 | Upgrade can silently disable an SX1262 with a saved JSON profile missing capabilities | **Stale as originally stated; superseded by the confirmed upgrade finding below.** The old JSON profile is rejected and compiled INI defaults are selected; the SX1262 profile in those defaults supplies capabilities. The upgrade consequence is instead that defaults enable TX for the sample aircraft identity. |
-| P2 | Status LED uses the LR2021 SPI clock pin on PICO_2RADIO | **Fixed in source.** Startup reads the selected board's signed `port5.ledPin` and validates it before configuring GPIO. The PICO_2RADIO value is -1, which also suppresses the timer. See `src/pico/main.cpp:364`, `src/pico/gatas_default_config.ini:158`, and `src/lib/idle/ace/src/idle.cpp:88`. |
-| P2 | Dump1090 reports input with the ADS-B decoder disabled | **Open.** `Dump1090Client::postConstruct()` checks only TCP, and `processNewSentence()` increments `totalReceived` after publishing a bus message even if no decoder subscribed. Since the modules are independently enabled and load failure is possible, Dump1090 can accept input and report it as received without decoding/forwarding it. See `src/lib/dump1090Client/ace/src/dump1090client.cpp:6`, `:55`, `:65`, `src/pico/main.cpp:441`, `:448`, and `src/SystemGUI/src/components/modules.js:77`. Restore a startup dependency check for a successfully registered `ADSBDecoder`, so TCP is not started when the consumer is absent; test absent, failed, and initialized decoder startup cases. |
+| — | JSON-to-INI upgrade findings | **Withdrawn.** Current configuration storage is INI. Migration from older JSON firmware intentionally requires users to convert to INI and reconfigure before use; preservation of old JSON settings is not a compatibility requirement. The missing-capabilities and sample-identity upgrade scenarios are not open defects under this agreed migration policy. |
 
 ## New confirmed findings
 
-### P1 — JSON upgrade can activate RF transmission under a sample aircraft identity
-
-**Location** `src/pico/gatas_default_config.ini:16` and `src/lib/config/ace/src/config.cpp:74`.
-
-**Scenario.** Upgrade a receive-only Waveshare Lite running develop with saved JSON settings to a stock LR2021 image. At first boot after the upgrade, before manual configuration, the unit obtains a GPS fix in a supported European TX zone.
-
-**Evidence.** The INI validity check at `config.cpp:43` rejects the JSON and the boot path selects the compiled defaults. The default board is WAVESHARE_LITE and its SX1262 has the needed capabilities (`gatas_default_config.ini:7`, `:222`). The selected XX-XXX sample aircraft uses address 11329536 and sets OGN, FLARM and ADS-L to RX_TX (`:11`, `:16`). `Config::gaTasConfig()` reads these values (`config.cpp:395`), and the ownship position handler triggers regional TX scheduling (`src/lib/radiotuner/ace/src/radiotunertx_v2.cpp:194`, `:285`). The FLARM encoder uses the active aircraft address (`src/lib/flarmgatas/ace/src/flarm2024.cpp:113`) and the transceiver queues the frame once it has a fix (`src/lib/tranceiver/ace/src/abstracttransceiver.cpp:524`). This establishes the TX path in code. Over-air transmission was not tested.
-
-**Repair.** Make the compiled sample aircraft receive-only. Preserve explicitly configured TX for valid INI profiles and the documented manual migration. In the config/device integration tests, seed develop-era JSON, start with the actual shipping defaults, simulate a valid fix in a European zone with a TX-capable radio, and assert that RX is scheduled and no TX request is emitted until an explicit aircraft profile enables it.
-
-### P1 — BMP580 initialization treats its soft-reset NACK as a hardware failure
+### BMP580 soft-reset NACK — fixed and tested on hardware
 
 **Location** `src/lib/bmp580/ace/src/bmp580.cpp:83`.
 
@@ -32,15 +20,11 @@ Reviewed LR2021 at `7086c33ebd73d3c23ab18e6a74bb410443f5f787` against develop at
 
 **Repair.** Give the reset command its own write path. Accept the expected final-byte NACK as a provisional reset result after a successful chip ID read. Wait the specified reset time and use reset-complete and NVM status as the success criteria. Keep exact-length checks on ordinary configuration writes and fail on timeout, address failure or absent reset status. Test with an I²C fake returning a short write for reset, then valid status, and with an absent or unresponsive device. Verify startup and pressure updates on the board.
 
-### P2 — BMP580 waits for conversion inside the shared periodic dispatch
+**Status.** Implemented the reset-specific write and status checks. The focused host test covers the short write, missing reset-complete status and a write error; the RP2040/pico_w build passed. Installed that build on the RP2040 at 192.168.178.143 via its RPI-RP2 boot drive. After reboot BMP580 reported poststatus 1 and pressure readings changed between 1012.3 and 1012.4 hPa. The physical I²C reset acknowledgement was not captured.
 
-**Location** `src/lib/bmp580/ace/src/bmp580.cpp:150`.
+### BMP580 periodic conversion wait — fixed in source, hardware check pending
 
-**Scenario.** After BMP580 startup succeeds, a configured sensor responds to I²C but takes tens of milliseconds to finish a high-oversampling conversion or fails to raise data-ready.
-
-**Evidence.** The sensor callback waits up to 100 one-millisecond sleeps plus I²C transactions before returning (`:158`). ETL dispatch is synchronous. The same Idle task publishes the one-second event and subsequently dispatches its other periodic work (`src/lib/idle/ace/src/idle.cpp:130`). Even a healthy forced conversion at 128× pressure and 8× temperature oversampling takes about 82 ms before I²C overhead. The resulting delay affects work on this task, with RF scheduling impact unmeasured. [Bosch BMP580 datasheet, conversion timing](https://cdn-shop.adafruit.com/product-files/6411/BMP580.pdf#page=12)
-
-**Repair.** Use consistent normal-mode sampling at the existing 2 Hz setting and read/publish only when a fresh data-ready flag is present. If forced mode is required, split trigger and completion across bounded work outside the shared dispatch. Preserve pressure units, compensation and the pressure-source priority. With an I²C fake, verify that a missing data-ready flag returns promptly and produces no update, then verify delivery of a later ready sample and measure periodic callback duration on-device.
+The callback now leaves the sensor in its configured 2 Hz NORMAL mode, checks data-ready once and reads a ready pressure sample without forcing a conversion or sleeping. Pressure conversion, compensation and source priority are unchanged. The focused host test covers no-ready, fresh-ready, consumed-ready and failed-read cases and asserts no configuration writes or sleeps. The RP2040/pico_w build was installed on 192.168.178.143; BMP580 initialized and pressure readings changed between 1012.3 and 1012.4 hPa. Callback timing was not measured on hardware.
 
 ### P2 — Old ADS-B height offsets can keep renewing ownship pressure
 
@@ -69,3 +53,7 @@ Addressed the errorCorrect.hpp performance thread: maximum flagged bits reduced 
 ## PR review follow-up: ADS-B test configuration dependency
 
 Addressed the mode_s_test CMake thread: removed Config/IniDocument production sources from the unit target. Moved the unchanged live aircraft-selection and INI-update case to testing/integration/adsb_config_integration_test.cpp, retaining real configuration coverage there. No new parser abstraction is needed; unit tests already use MockConfig. Both mode_s_test and adsb_config_integration_test passed via CTest.
+
+## Accepted module behavior
+
+Dump1090Client publishes received frames independently of whether a decoder subscribes. Its received-input counter does not imply decoding or downstream delivery. A decoder startup dependency is not required; the earlier missing-listener finding is withdrawn.

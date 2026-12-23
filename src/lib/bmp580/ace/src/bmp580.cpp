@@ -80,7 +80,12 @@ GATAS::PostConstruct Bmp580::postConstruct()
         {
             continue;
         }
-        if (!writeRegister(REG_CMD, SOFT_RESET))
+        // The sensor may NACK the reset byte while executing the command.
+        // Acknowledgement of the register address is required; status below
+        // confirms whether the reset actually completed.
+        const uint8_t reset[] = {REG_CMD, SOFT_RESET};
+        const int resetResult = i2c_write_timeout_us(i2c, address, reset, sizeof(reset), false, I2C_TIMEOUT_US);
+        if (resetResult != 1 && resetResult != sizeof(reset))
         {
             return GATAS::PostConstruct::HARDWARE_ERROR;
         }
@@ -144,33 +149,11 @@ void Bmp580::getData(etl::string_stream &stream, const etl::string_view) const
 void Bmp580::on_receive(const GATAS::Every1SecMsg &)
 {
     uint8_t status[1];
-    uint8_t config[3];
     uint8_t data[3];
 
-    // Clear any previous data-ready flag, then request one fresh measurement.
-    if (!readRegisters(REG_INT_STATUS, status) ||
-        !writeRegister(REG_ODR_CONFIG, STANDBY_2_HZ | 0x02))
-    {
-        return;
-    }
-
-    bool ready = false;
-    for (int i = 0; i < 100; ++i)
-    {
-        sleep_ms(1);
-        if (!readRegisters(REG_INT_STATUS, status))
-        {
-            return;
-        }
-        if (status[0] & DATA_READY)
-        {
-            ready = true;
-            break;
-        }
-    }
-
-    if (!ready ||
-        !readRegisters(REG_OSR_CONFIG, config) ||
+    // NORMAL mode samples at 2 Hz independently of this callback. Reading
+    // INT_STATUS acknowledges data-ready; skip this tick if no sample is ready.
+    if (!readRegisters(REG_INT_STATUS, status) || !(status[0] & DATA_READY) ||
         !readRegisters(REG_PRESS_DATA, data))
     {
         return;
@@ -185,10 +168,7 @@ void Bmp580::on_receive(const GATAS::Every1SecMsg &)
     const int32_t correctedPressure = static_cast<int32_t>(pressure) +
                                       compensationPa * PRESSURE_COUNTS_PER_PA;
 
-    if ((config[1] & 0x03) != 1 ||
-        !(config[0] & 0x40) ||
-        !(config[2] & ODR_VALID) ||
-        pressure == 0 ||
+    if (pressure == 0 ||
         correctedPressure <= 0)
     {
         return;

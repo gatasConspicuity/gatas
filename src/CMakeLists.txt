@@ -31,6 +31,7 @@ add_subdirectory(lib/gatasconnect/gatasconnect_tests)
 
 add_subdirectory(lib/dump1090Client/dump1090client_tests)
 add_subdirectory(lib/tranceiver/tranceiver_tests)
+add_subdirectory(lib/bmp580/bmp580_tests)
 
 add_subdirectory(../testing/integration integration)
 
