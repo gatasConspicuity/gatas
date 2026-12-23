@@ -284,6 +284,9 @@ void RadioTunerRx::assignProtocolsImpl(etl::span<const uint8_t> receiveBoost)
     for (auto &ctx : radioCtxList)
     {
         const bool hadSchedule = ctx.idlePending || !ctx.protocolTimings.empty();
+        const auto previous = !ctx.idlePending && ctx.currentProtocolIdx < ctx.protocolTimings.size()
+                                  ? ctx.protocolTimings[ctx.currentProtocolIdx]
+                                  : RxTiming{};
         ctx.clear();
         uint16_t secondIndex = 0;
 
@@ -318,6 +321,22 @@ void RadioTunerRx::assignProtocolsImpl(etl::span<const uint8_t> receiveBoost)
             if (!fillNoop(entry, midMs, availableTimings, owners, ctx, true))
             {
                 fillNoop(entry, midMs, availableTimings, owners, ctx, false);
+            }
+        }
+
+        // Keep an unchanged ADS-B receiver listening: reissuing its control
+        // restarts RX and clears the FIFO, potentially losing a frame.
+        if (previous.protocolTimeConfig &&
+            previous.protocolTimeConfig->radioConfig.protocol() == GATAS::ConspicuityProtocol::ADSB)
+        {
+            for (size_t i = 0; i < ctx.protocolTimings.size(); ++i)
+            {
+                const auto &entry = ctx.protocolTimings[i];
+                if (entry.protocolTimeConfig == previous.protocolTimeConfig && entry.channel == previous.channel)
+                {
+                    ctx.currentProtocolIdx = i;
+                    break;
+                }
             }
         }
     }

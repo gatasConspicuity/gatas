@@ -26,7 +26,7 @@ Reviewed LR2021 at `7086c33ebd73d3c23ab18e6a74bb410443f5f787` against develop at
 
 The callback now leaves the sensor in its configured 2 Hz NORMAL mode, checks data-ready once and reads a ready pressure sample without forcing a conversion or sleeping. Pressure conversion, compensation and source priority are unchanged. The focused host test covers no-ready, fresh-ready, consumed-ready and failed-read cases and asserts no configuration writes or sleeps. The RP2040/pico_w build was installed on 192.168.178.143; BMP580 initialized and pressure readings changed between 1012.3 and 1012.4 hPa. Callback timing was not measured on hardware.
 
-### P2 — Old ADS-B height offsets can keep renewing ownship pressure
+### ADS-B height offset freshness — accepted behavior
 
 **Location** `src/lib/adsbdecoder/ace/src/adsbdecoder.cpp:445`.
 
@@ -34,9 +34,9 @@ The callback now leaves the sensor in its configured 2 Hz NORMAL mode, checks da
 
 **Evidence.** The decoder sets or clears the cached offset only when a TC19 is handled (`adsbdecoder.cpp:379`). It subsequently attaches that offset to fresh radio positions, and `adsbdatacollector.hpp:44` uses it for ellipsoid altitude. The tracker checks the age of the position (`src/lib/aircrafttracker/ace/trackerdata.hpp:187`, `:243`) and can use those two offsets to renew the traffic pressure estimate (`src/lib/aircrafttracker/ace/src/aircrafttracker.cpp:238`). The pressure candidate lifetime in `src/lib/core/ace/ownshipstate.hpp:51` does not limit the age of the repeatedly reused TC19 input.
 
-**Repair.** Track time of the last clean, valid TC19 offset independently of position or general cache age. Apply an explicit freshness limit to both ellipsoid derivation and forwarding for pressure estimation. Preserve the existing radius, agreement threshold and pressure priority. Consider the documented 30-second input age when choosing the limit. Test fresh CPR frames with expired TC19 offsets, then fresh TC19 on both aircraft and confirm only the latter renews the estimate. No wire schema change is required.
+**Disposition.** Accepted by Ries as no issue; no independent TC19 expiry will be added for this review item. The tracker performs the two-aircraft estimate and expires old positions. The decoder can still attach a cached offset to fresh positions when TC19 messages stop; this behavior is accepted, not claimed to be prevented by cache pruning or position expiry.
 
-### P2 — Periodic RX reassignment clears the continuously listening ADS-B FIFO
+### Periodic RX reassignment clears the continuously listening ADS-B FIFO — fixed, hardware check pending
 
 **Location** `src/lib/radiotuner/ace/src/radiotunerrx_v2.cpp:287`.
 
@@ -45,6 +45,8 @@ The callback now leaves the sensor in its configured 2 Hz NORMAL mode, checks da
 **Evidence.** Reassessment runs every ten seconds (`radiotunerrx_v2.cpp:89`). Rebuilding the schedule resets the selected slot index, so the task republishes the same control selection (`:129`, `src/lib/radiotuner/ace/radiotunerrx_v2.hpp:95`). The transceiver enters standby and calls listen (`src/lib/tranceiver/ace/src/abstracttransceiver.cpp:287`, `:336`). Even when LR2021 reuses its cached radio settings, listen clears the receive FIFO and restarts RX (`src/lib/tranceiver/ace/src/lr2021.cpp:193`, `:424`). An in-progress capture across that restart is lost. No packet loss rate was measured.
 
 **Repair.** Preserve the last published effective profile and channel across schedule rebuilds and suppress duplicate controls for unchanged continuous OOK assignments. Keep real tuning changes, idle and re-enable, initialization, and driver recovery effective. Extend `radio_capabilities_test.cpp:180` to cover equal assignments across two rebuilds and verify that changed frequency or disable/re-enable still triggers a control message.
+
+**Status.** The tuner preserves the selected ADS-B profile and channel across schedule rebuilds, avoiding redundant control when the selected assignment remains unchanged. Focused scheduler tests cover repeated rebuilds, channel changes and disable/re-enable; the RP2040/pico_w Debug build passed. Driver recovery remains separate. Live reception and throughput have not been tested.
 
 ## PR review follow-up: correction search limit
 

@@ -177,12 +177,13 @@ TEST_CASE("1090 MHz ADS-B is scheduled before GNSS on an OOK-capable receiver on
     REQUIRE(CountryRegulations::getProtocolTxTimings(CountryRegulations::Zone::ZONE1, ConspicuityProtocol::ADSB).empty());
 
     auto &ctx = tuner.radioCtxList[1];
+    REQUIRE(ctx.selectSlot(0));
     for (uint8_t extra : {1, 2})
     {
         boost[GATAS::radioProtocolIndex(ConspicuityProtocol::ADSB)] = extra;
         tuner.assignProtocolsImpl(boost);
         REQUIRE(schedule.size() == size_t(extra + 1));
-        REQUIRE(ctx.selectSlot(0));
+        REQUIRE_FALSE(ctx.selectSlot(0));
         for (size_t i = 1; i < schedule.size(); ++i)
         {
             REQUIRE_FALSE(ctx.selectSlot(i));
@@ -194,8 +195,15 @@ TEST_CASE("1090 MHz ADS-B is scheduled before GNSS on an OOK-capable receiver on
     REQUIRE(ctx.selectSlot(1));
     REQUIRE(ctx.selectSlot(2));
 
+    ctx.protocolTimings[2].channel = CountryRegulations::Channel::CH01;
+    tuner.assignProtocolsImpl(boost);
+    REQUIRE(ctx.selectSlot(0));
+
     tuner.configuredProtocols.clear();
     tuner.assignProtocolsImpl(boost);
     REQUIRE(schedule.empty());
     REQUIRE(tuner.radioCtxList[1].idlePending);
+    tuner.configuredProtocols = {{ConspicuityProtocol::ADSB, ProtocolMode::RX}};
+    tuner.assignProtocolsImpl(boost);
+    REQUIRE(ctx.selectSlot(0));
 }
