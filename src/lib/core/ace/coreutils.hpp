@@ -21,10 +21,7 @@ namespace CoreUtils
     uint32_t timeUs32();
 
     // Convert static pressure in hPa to ISA pressure altitude in metres.
-    inline float pressureAltitudeFromHpa(float pressureHpa)
-    {
-        return 44330.77f * (1.0f - powf(pressureHpa / 1013.25f, 0.190263f));
-    }
+    float pressureAltitudeFromHpa(float pressureHpa);
 
     // Convert ISA pressure altitude in metres to static pressure in hPa.
     inline float pressureHpaAtAltitude(float altitudeMetres)

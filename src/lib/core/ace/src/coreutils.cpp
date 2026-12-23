@@ -44,6 +44,11 @@ extern "C" {
 
 namespace CoreUtils
 {
+float pressureAltitudeFromHpa(float pressureHpa)
+{
+    return 44330.77f * (1.0f - powf(pressureHpa / 1013.25f, 0.190263f));
+}
+
 void init()
 {
     claimedSpinLock = SpinlockGuard::claim();
