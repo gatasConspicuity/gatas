@@ -29,3 +29,14 @@ add_integration_test(config_device_integration_test ${config_sources} ${cobs_sou
 target_include_directories(config_device_integration_test PRIVATE ${firmware_lib}/config/ace)
 target_compile_definitions(config_device_integration_test PRIVATE GATAS_FLASH_SIGNATURE=250801
     MOCK_REAL_MUTEXES __flash_binary_end=0x4000000 XIP_BASE=0x6000000 $<$<CONFIG:Debug>:GATAS_DEBUG=1>)
+
+add_integration_test(adsb_config_integration_test ${config_sources}
+    ${firmware_lib}/adsbdecoder/ace/src/adsbdecoder.cpp
+    ${firmware_lib}/adsbdecoder/ace/src/cpr.cpp)
+target_include_directories(adsb_config_integration_test PRIVATE ${firmware_lib}/adsbdecoder/ace)
+target_compile_definitions(adsb_config_integration_test PRIVATE GATAS_MODE_S=1
+    GATAS_FLASH_SIGNATURE=250801 GATAS_EMAFLOAT_K_FACTOR_5PS=1.9f)
+target_link_libraries(adsb_config_integration_test PRIVATE libmodes)
+if(NOT APPLE)
+    target_link_libraries(adsb_config_integration_test PRIVATE atomic)
+endif()

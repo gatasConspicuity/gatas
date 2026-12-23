@@ -24,6 +24,10 @@ modules. Tests that exercise real interactions between feature modules live
 under [`testing/integration`](integration). The normal desktop CMake build
 includes both, and CTest runs them without a device.
 
+[ADS-B configuration integration](integration/adsb_config_integration_test.cpp)
+checks live aircraft selection and INI updates against the real Config and
+ADSBDecoder modules. The decoder unit tests use `MockConfig`.
+
 ## Radio bench coverage
 
 The [protocol-mode test](device_ui/tests/test_protocol_modes.py) checks OGN
