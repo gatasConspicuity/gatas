@@ -40,6 +40,7 @@ private:
     static constexpr int32_t TIME_SEND_HYSTERESIS = 100'000;
     // Prefer RADIO positions over others for this number of us
     static constexpr int32_t RADIO_PRIORITY_TIMEOUT_US = 4000000;
+    static constexpr int32_t MAX_NEARBY_PRESSURE_VERTICAL_DISTANCE_METRES = 914;
 
     struct TrackerEntry
     {
@@ -185,6 +186,9 @@ public:
 
     etl::optional<float> nearbyPressureOffset(const GATAS::OwnshipPositionInfo &ownship) const
     {
+        // The decoder only records each aircraft's reported GNSS-to-baro offset. Applying it to ownship
+        // needs current ownship and tracked-traffic context: require two fresh, nearby reports that agree
+        // in implied pressure before deriving an ownship offset. Keep that selection policy in the tracker.
         const auto now = CoreUtils::timeUs32();
         if (ownship.timestamp == 0 || now - ownship.timestamp > GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US)
         {
@@ -209,7 +213,8 @@ public:
 
             // Whole metres within 3,000 ft (914.4 m).
             const int64_t vertical = int64_t{position.ellipseHeight} - ownship.ellipseHeight;
-            if (vertical < -914 || vertical > 914)
+            if (vertical < -MAX_NEARBY_PRESSURE_VERTICAL_DISTANCE_METRES ||
+                vertical > MAX_NEARBY_PRESSURE_VERTICAL_DISTANCE_METRES)
             {
                 return;
             }
@@ -240,8 +245,7 @@ public:
         // Compare the implied pressures at the same ownship height using the inverse ISA conversion.
         const auto pressureAtOffset = [&](float offset)
         {
-            const float altitude = static_cast<float>(ownship.ellipseHeight) + offset;
-            return 1013.25f * std::pow(1.0f - altitude / 44330.77f, 1.0f / 0.190263f);
+            return CoreUtils::pressureHpaAtAltitude(static_cast<float>(ownship.ellipseHeight) + offset);
         };
         if (std::abs(pressureAtOffset(firstOffset) - pressureAtOffset(secondOffset)) <= 2.0f)
         {

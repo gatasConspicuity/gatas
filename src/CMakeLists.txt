@@ -16,6 +16,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/FLARM flarm::flarm)
 
 # Add subdirectories for each project
 add_subdirectory(lib/adsbdecoder/adsbdecoder_tests)
+add_subdirectory(lib/dump1090Client/dump1090client_tests)
 add_subdirectory(lib/flarmgatas/flarm_tests)
 add_subdirectory(lib/core/core_tests)
 add_subdirectory(lib/utils/utils_tests)

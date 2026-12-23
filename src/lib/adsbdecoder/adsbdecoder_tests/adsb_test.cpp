@@ -5,13 +5,11 @@
 #include <cmath>
 #include <fstream>
 #include <filesystem>
-#include <vector>
 #include <cstdio>
 #include "testhelpers.h"
 #include "mockconfig.h"
 #include "semphr.h"
 #include "ace/coreutils.hpp"
-#include "../../dump1090Client/ace/dump1090client.hpp"
 
 #define private public
 
@@ -62,7 +60,7 @@ TEST_CASE("Only DF5 and DF21 decode the identity field")
     }
 }
 
-class Test : public etl::message_router<Test, GATAS::IngressAircraftPositionMsg, GATAS::RadioRxManchesterMsg>
+class Test : public etl::message_router<Test, GATAS::IngressAircraftPositionMsg>
 {
 
 public:
@@ -70,7 +68,6 @@ public:
     etl::imessage_bus &bus;
     bool received = false;
     int16_t rssiDbm = INT16_MIN;
-    size_t binaryFrames = 0;
     Test(etl::imessage_bus &bus_) : bus(bus_)
     {
         bus.subscribe(*this);
@@ -86,10 +83,6 @@ public:
         received = true;
         position = msg.position;
         rssiDbm = msg.rssidBm;
-    }
-    void on_receive(const GATAS::RadioRxManchesterMsg &)
-    {
-        ++binaryFrames;
     }
     void on_receive_unknown(const etl::imessage &msg)
     {
@@ -697,42 +690,12 @@ TEST_CASE("ADSB decoder separates other formats from DF17 CRC failures after cor
     REQUIRE(status.find("\"crcErrors\":1") != status.npos);
 }
 
-TEST_CASE("Dump1090 Monitor counts frames dropped when the pool is full")
-{
-    etl::message_bus<4> bus;
-    MockConfig config{bus};
-    Dump1090Client client{bus, config};
-    auto &pool = BaseModule::getGlobalPool();
-    std::vector<void *> blocks;
-    while (auto *block = pool.alloc(GATAS::MAX_MODE_S_MESSAGE_LENGTH))
-    {
-        blocks.push_back(block);
-    }
-    uint8_t valid[] = "*8D407A055817867D1CE5ECBE8FDD;";
-    uint8_t malformed[] = "*8D407A055817867D1CE5ECBE8FDG;";
-    client.processNewSentence(valid);
-    client.processNewSentence(malformed);
-    for (auto *block : blocks)
-    {
-        pool.release(block);
-    }
-    client.processNewSentence(valid);
-
-    etl::string<128> output;
-    etl::string_stream stream(output);
-    client.getData(stream, "");
-    CHECK(output.find("\"poolDrops:err\":1") != output.npos);
-    CHECK(output.find("\"totalReceived:k\":1") != output.npos);
-}
-
 TEST_CASE("ADS-B ingress and RSSI come from the position pair")
 {
     using GATAS::TrafficIngress;
     const auto expected = GENERATE(TrafficIngress::Transceiver, TrafficIngress::Dump1090);
     etl::message_bus<4> radioBus;
     MockConfig config{radioBus};
-    Dump1090Client dump1090{radioBus, config};
-    REQUIRE(GATAS::PostConstruct::OK == dump1090.postConstruct());
     ADSBDecoder decoder{radioBus, config, ownshipState};
     xSemaphoreTakeValue = pdTRUE;
     REQUIRE(GATAS::PostConstruct::OK == decoder.postConstruct());
@@ -747,12 +710,6 @@ TEST_CASE("ADS-B ingress and RSSI come from the position pair")
     ownshipState.location.store(location);
     Test receiver{radioBus};
 
-    uint8_t badMarker[] = "*8D407A055817867D1CE5ECBE8FDD!";
-    uint8_t badHex[] = "*8D407A055817867D1CE5ECBE8FDG;";
-    dump1090.processNewSentence(badMarker);
-    dump1090.processNewSentence(badHex);
-    REQUIRE(0 == receiver.binaryFrames);
-
     auto send = [&](bool onboard, const char *hex, int8_t rssiDbm = -80)
     {
         constexpr size_t length = 14;
@@ -766,10 +723,9 @@ TEST_CASE("ADS-B ingress and RSSI come from the position pair")
         }
         else
         {
-            etl::string<length * 2 + 2> line("*");
-            line.append(hex);
-            line.push_back(';');
-            dump1090.processNewSentence({reinterpret_cast<uint8_t *>(line.data()), line.size() + 1});
+            uint8_t frame[length];
+            CoreUtils::hexStrToByteArray(hex, frame);
+            sendDump1090Frame(radioBus, frame);
         }
     };
 

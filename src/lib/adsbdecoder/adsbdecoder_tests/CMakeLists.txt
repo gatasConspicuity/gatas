@@ -74,9 +74,6 @@ target_compile_definitions(mode_s_test PRIVATE GATAS_MODE_S=1 GATAS_FLASH_SIGNAT
 target_include_directories(mode_s_test PRIVATE ../../utils)
 target_sources(mode_s_test PRIVATE ../../config/ace/src/config.cpp ../../config/ace/src/inidocument.cpp
                                    ../../utils/ace/src/moreutils.cpp)
-target_sources(adsb_test PRIVATE ../../dump1090Client/ace/src/dump1090client.cpp)
-target_include_directories(adsb_test BEFORE PRIVATE ../../utils/utils_tests/network_mocks)
-target_compile_definitions(adsb_test PRIVATE ETL_ARRAY_VIEW_IS_MUTABLE=1)
 
 configure_file(adsb.txt adsb.txt COPYONLY)
 

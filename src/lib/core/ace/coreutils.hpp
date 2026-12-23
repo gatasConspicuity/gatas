@@ -3,6 +3,7 @@
 #include "constants.hpp"
 #include <cstdint>
 #include <ctime>
+#include <math.h>
 #include <type_traits>
 
 #include "pico/time.h"
@@ -18,6 +19,18 @@
 namespace CoreUtils
 {
     uint32_t timeUs32();
+
+    // Convert static pressure in hPa to ISA pressure altitude in metres.
+    inline float pressureAltitudeFromHpa(float pressureHpa)
+    {
+        return 44330.77f * (1.0f - powf(pressureHpa / 1013.25f, 0.190263f));
+    }
+
+    // Convert ISA pressure altitude in metres to static pressure in hPa.
+    inline float pressureHpaAtAltitude(float altitudeMetres)
+    {
+        return 1013.25f * powf(1.0f - altitudeMetres / 44330.77f, 1.0f / 0.190263f);
+    }
 
     void init();
 

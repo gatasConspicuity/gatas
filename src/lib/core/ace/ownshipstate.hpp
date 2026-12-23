@@ -12,6 +12,7 @@
 namespace CoreUtils
 {
     uint32_t timeUs32();
+    float pressureAltitudeFromHpa(float pressureHpa);
 }
 
 namespace GATAS
@@ -129,11 +130,7 @@ namespace GATAS
                 return;
             }
 
-            // ISA pressure altitude in metres.
-            const float pressureAltitude =
-                44330.77f * (1.0f - std::pow(
-                                        pressureHpa / 1013.25f,
-                                        0.190263f));
+            const float pressureAltitude = CoreUtils::pressureAltitudeFromHpa(pressureHpa);
 
             const float offset =
                 pressureAltitude -

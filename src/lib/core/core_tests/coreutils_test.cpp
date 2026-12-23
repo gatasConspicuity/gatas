@@ -6,6 +6,15 @@
 #include "pico/time.h"
 #include "coreutils.hpp"
 
+TEST_CASE("ISA pressure conversions use hPa and metres", "[pressure]")
+{
+    CHECK(Catch::Approx(0.0f).margin(0.01f) == CoreUtils::pressureAltitudeFromHpa(1013.25f));
+    CHECK(Catch::Approx(1013.25f).margin(0.01f) == CoreUtils::pressureHpaAtAltitude(0.0f));
+
+    const float pressureAt1000Metres = CoreUtils::pressureHpaAtAltitude(1000.0f);
+    CHECK(Catch::Approx(1000.0f).margin(0.02f) == CoreUtils::pressureAltitudeFromHpa(pressureAt1000Metres));
+}
+
 
 TEST_CASE( "msSinceEpoch", "[single-file]" )
 {
