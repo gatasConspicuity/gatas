@@ -82,6 +82,34 @@ void Dump1090Client::on_receive_unknown(const etl::imessage &msg)
 
 void Dump1090Client::on_receive(const GATAS::WifiConnectionStateMsg &wcs)
 {
-    wifiConnected = wcs.wifiMode != GATAS::WifiMode::NC;
-    networkAddress = wcs.gatasIp & 0xFFFFFF;
+    if (wcs.wifiMode != GATAS::WifiMode::NC)
+    {
+        wifiConnected = true;
+        connectIfReady();
+    }
+    else if (wifiConnected)
+    {
+        wifiConnected = false;
+        tcpClient.stop();
+    }
+}
+
+void Dump1090Client::on_receive(const GATAS::Every5SecMsg &)
+{
+    connectIfReady();
+}
+
+void Dump1090Client::connectIfReady()
+{
+    if (!wifiConnected || endpoint.ip == 0 || endpoint.ip == UINT32_MAX || endpoint.port == 0)
+    {
+        return;
+    }
+
+    LwipRAIILock lock;
+    if (wifiConnected && tcpClient.start())
+    {
+        statistics.reConnects += startedConnection;
+        startedConnection = true;
+    }
 }

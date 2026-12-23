@@ -1,6 +1,7 @@
 #pragma once
 
 /* System. */
+#include <atomic>
 #include <cstdint>
 
 /* GATAS. */
@@ -14,7 +15,7 @@
  * Note: This module is experimental
  */
 class Dump1090Client : public BaseModule,
-                       public etl::message_router<Dump1090Client, GATAS::WifiConnectionStateMsg>
+                       public etl::message_router<Dump1090Client, GATAS::WifiConnectionStateMsg, GATAS::Every5SecMsg>
 {
     friend class message_router;
 
@@ -25,30 +26,31 @@ class Dump1090Client : public BaseModule,
         uint32_t reConnects = 0;
     } statistics;
 
-    bool wifiConnected = false;
-    uint32_t networkAddress = 0;
+    std::atomic<bool> wifiConnected{false};
+    bool startedConnection = false;
+    const GATAS::Config::IpPort endpoint;
     using TcpClient = TcpBufferedClient<48, 10>;
     TcpClient tcpClient;
 
+    void connectIfReady();
+
 public:
     void on_receive(const GATAS::WifiConnectionStateMsg &wcs);
+    void on_receive(const GATAS::Every5SecMsg &);
     void on_receive_unknown(const etl::imessage &msg);
 
 public:
     static constexpr const char *NAME = "Dump1090Client";
 
-    Dump1090Client(etl::imessage_bus &bus, const Configuration &config) : BaseModule(bus, NAME),
-                                                                          tcpClient(
-                                                                              config.ipPortBypath(NAME),
-                                                                              DelimiterBitmap::CRLF(),
-                                                                              StreamLineParser<TcpClient>::CallBackFunction::create<Dump1090Client, &Dump1090Client::processNewSentence>(*this))
-
+    Dump1090Client(etl::imessage_bus &bus, const Configuration &config)
+        : BaseModule(bus, NAME), endpoint(config.ipPortBypath(NAME)),
+          tcpClient(endpoint, DelimiterBitmap::CRLF(),
+                    TcpClient::CallBackFunction::create<Dump1090Client, &Dump1090Client::processNewSentence>(*this))
     {
-        tcpClient.autoConnect(true);
     }
 
     // Safe only after failed postConstruct(), before start().
-    // The TCP client is not started until start(); failure retains no external callbacks.
+    // The TCP client starts on a Wi-Fi event after the module subscribes.
     bool canDelete() const override
     {
         return true;
