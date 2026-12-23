@@ -341,13 +341,8 @@ static bool load(const etl::string_view str, etl::imessage_bus &bus, Configurati
     else
     {
         BaseModule::setModuleStatus(str, result);
-        if (!module->cannotDelete())
-        {
-            printf("-> Deleting reason [%s] ", postConstructToString(result));
-            delete module;
-        } else {
-            printf("-> Unloading reason [%s] ", postConstructToString(result));
-        }
+        printf("-> Deleting reason [%s] ", postConstructToString(result));
+        delete module;
     }
     return false;
 }
