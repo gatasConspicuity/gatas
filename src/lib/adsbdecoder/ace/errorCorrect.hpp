@@ -10,7 +10,8 @@
 namespace ADSB
 {
     constexpr size_t MAX_MODE_S_PACKET_BYTES = 14;
-    constexpr size_t MAX_CORRECTABLE_BITS = 6;
+    // At most 15 non-empty correction candidates per damaged frame.
+    constexpr size_t MAX_CORRECTABLE_BITS = 4;
 
     inline uint32_t readParity(etl::span<const uint8_t> packet)
     {

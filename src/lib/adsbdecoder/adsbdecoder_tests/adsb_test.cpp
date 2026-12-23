@@ -10,6 +10,37 @@
 #include "mockconfig.h"
 #include "semphr.h"
 #include "ace/coreutils.hpp"
+#include "errorCorrect.hpp"
+
+TEST_CASE("Manchester correction bounds damaged frames without rejecting valid flagged frames")
+{
+    const uint8_t original[]{0x8d, 0x40, 0x62, 0x1d, 0x58, 0xc3, 0x82, 0xd6, 0x90, 0xc8, 0xac, 0x28, 0x63, 0xa7};
+    uint8_t frame[14];
+    uint8_t errors[14]{};
+    std::memcpy(frame, original, sizeof(frame));
+    SECTION("four flagged corrupt bits are repaired")
+    {
+        errors[5] = 0x0f;
+        frame[5] ^= errors[5];
+        REQUIRE(4 == ADSB::Correct(frame, errors));
+        REQUIRE(0 == std::memcmp(frame, original, sizeof(frame)));
+    }
+    SECTION("five flagged bits reject a damaged frame without modifying it")
+    {
+        errors[5] = 0x1f;
+        frame[5] ^= errors[5];
+        uint8_t damaged[14];
+        std::memcpy(damaged, frame, sizeof(frame));
+        REQUIRE(-1 == ADSB::Correct(frame, errors));
+        REQUIRE(0 == std::memcmp(frame, damaged, sizeof(frame)));
+    }
+    SECTION("valid frames still pass with more than four error flags")
+    {
+        errors[5] = 0xff;
+        REQUIRE(0 == ADSB::Correct(frame, errors));
+        REQUIRE(0 == std::memcmp(frame, original, sizeof(frame)));
+    }
+}
 
 #define private public
 
