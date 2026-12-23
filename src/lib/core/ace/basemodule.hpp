@@ -339,11 +339,7 @@ public:
     etl::optional<int32_t> valueByPathMinMax(int32_t defaultValue, int32_t minimum, int32_t maximum,
                                              const etl::string_view pathToValue, const etl::string_view key) const
     {
-        // Defaults must also be in range. An out-of-range stored value returns nullopt.
-        if (minimum > maximum || defaultValue < minimum || defaultValue > maximum)
-        {
-            return etl::nullopt;
-        }
+        // Check the resolved value so an out-of-range default can signal a missing setting.
         const int32_t value = valueByPath(defaultValue, pathToValue, key);
         return value < minimum || value > maximum ? etl::optional<int32_t>{} : etl::optional<int32_t>{value};
     }

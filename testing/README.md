@@ -16,6 +16,14 @@ distinct; a passing build does not verify radio or device behavior.
 | LR2021 Mode S / DF17 reception on RP2040 | [Live antenna test report](lr2021-mode-s.md) | RP2040 with LR2021 and a 1090 MHz antenna; transmit disabled |
 | Upstream minmea unit tests | Run `./run-tests.sh` from `src/vendor/minmea` | CMake, C compiler, Git and network access on first build |
 
+## Desktop tests
+
+Module tests under `src/lib` can use their own module and the shared
+`core`, `utils`, and `config` modules. Use test doubles for other firmware
+modules. Tests that exercise real interactions between feature modules live
+under [`testing/integration`](integration). The normal desktop CMake build
+includes both, and CTest runs them without a device.
+
 ## Radio bench coverage
 
 The [protocol-mode test](device_ui/tests/test_protocol_modes.py) checks OGN

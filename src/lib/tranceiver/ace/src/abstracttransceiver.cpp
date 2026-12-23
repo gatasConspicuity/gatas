@@ -1,5 +1,5 @@
 #include "../abstracttransceiver.hpp"
-#include "ace/inidocument.hpp"
+#include "ace/bracketedlist.hpp"
 #include "ace/manchester.hpp"
 #include "ace/measure.hpp"
 #include "pico/binary_info.h"
@@ -466,9 +466,9 @@ uint8_t AbstractTransceiver::readCapabilities(const Configuration &config, etl::
     {
         return missingDefault;
     }
-    auto remaining = GATAS::IniDocument::listBody({configured.data(), configured.size()}).value_or("");
+    auto remaining = GATAS::BracketedList::listBody({configured.data(), configured.size()}).value_or("");
     uint8_t mask = 0;
-    while (const auto value = GATAS::IniDocument::nextListItem(remaining))
+    while (const auto value = GATAS::BracketedList::nextListItem(remaining))
     {
         const auto *entry = etl::find_if(std::begin(capabilities), std::end(capabilities),
                                         [&value](const auto &item) { return item.name == *value; });

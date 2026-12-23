@@ -37,3 +37,20 @@ TEST_CASE("GATAS Connect output modes select their transports", "[models]")
     REQUIRE(bluetooth.preferUDP(true) == bluetooth);
     REQUIRE(udp.preferUDP(true) == udp);
 }
+
+TEST_CASE("RX length checks follow the link profile independently of protocol")
+{
+    GATAS::LinkLayerConfig link{};
+    link.configuredProtocol = GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR;
+    link.rxLengthMultiple = 4;
+    REQUIRE_FALSE(link.validRxLength(6));
+    REQUIRE(link.validRxLength(8));
+    link.configuredProtocol = GATAS::ConspicuityProtocol::FANET;
+    REQUIRE_FALSE(link.validRxLength(6));
+    link.rxLengthMultiple = 1;
+    REQUIRE(link.validRxLength(6));
+    REQUIRE(link.validRxLength(5));
+    REQUIRE_FALSE(link.validRxLength(3));
+    link.manchester = true;
+    REQUIRE_FALSE(link.validRxLength(5));
+}

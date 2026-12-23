@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <type_traits>
+#include "ace/bracketedlist.hpp"
 #include "etl/optional.h"
 #include "etl/string.h"
 #include "etl/string_view.h"
@@ -128,35 +129,14 @@ public:
     /// Start with section(name).body(). Each call consumes one key, skipping comments and blank lines.
     static etl::optional<etl::string_view> nextKey(etl::string_view &remaining);
 
-    /// Strip one pair of brackets. [] yields an empty view. Missing or nested brackets yield nullopt.
     static etl::optional<etl::string_view> listBody(etl::string_view value)
     {
-        if (value.size() < 2 || value.front() != '[' || value.back() != ']')
-        {
-            return etl::nullopt;
-        }
-        const auto body = value.substr(1, value.size() - 2);
-        if (body.find_first_of("[]") != etl::string_view::npos)
-        {
-            return etl::nullopt;
-        }
-        return body;
+        return BracketedList::listBody(value);
     }
 
-    /// Consume the next nonempty item from listBody(), trimming spaces and tabs. Returns nullopt at the end.
     static etl::optional<etl::string_view> nextListItem(etl::string_view &remaining)
     {
-        while (!remaining.empty())
-        {
-            const auto field = remaining.substr(0, remaining.find(','));
-            remaining.remove_prefix(field.size() + (field.size() < remaining.size()));
-            const auto item = etl::trim_from_view(field, " \t");
-            if (!item.empty())
-            {
-                return item;
-            }
-        }
-        return etl::nullopt;
+        return BracketedList::nextListItem(remaining);
     }
 
     /// Return the original text including the section header, or an empty view if absent.

@@ -2,7 +2,7 @@
 #include "mockconfig.h"
 #include "coreutils.hpp"
 #include "ace/cobs.hpp"
-#include "../../gatasconnect/ace/gatasconnect.hpp"
+#include "../ace/gatasconnect.hpp"
 
 namespace
 {
