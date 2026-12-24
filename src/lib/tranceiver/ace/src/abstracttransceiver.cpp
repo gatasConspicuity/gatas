@@ -101,6 +101,12 @@ void AbstractTransceiver::getData(etl::string_stream &stream, const etl::string_
         stream << ",\"fifoOverruns\":" << fifoOverruns;
         stream << ",\"partialFifo\":" << partialFifo;
         stream << ",\"rearmFailures\":" << rearmFailures;
+#if GATAS_DEBUG == 1
+        stream << ",\"rxDoneOutsideRx\":" << rxDoneOutsideRx;
+        stream << ",\"rxEmptyFifo\":" << rxEmptyFifo;
+        stream << ",\"rxDiscardedIrq\":" << rxDiscardedIrq;
+        stream << ",\"lastRxErrorIrq:bin\":" << lastRxErrorIrq;
+#endif
     }
     stream << ",\"rxTimeout:k\":" << statistics.rxTimeout;
     stream << ",\"unexpectedTimeout:err\":" << statistics.unexpectedTimeout;
@@ -236,6 +242,12 @@ void AbstractTransceiver::radioTask(void *arg)
                 // Continuous RX remains active for the scheduled slot. Only a
                 // new RX assignment, TX, timeout or recovery restarts it.
             }
+#if GATAS_DEBUG == 1
+            else if ((irq & IRQ_RX_DONE) && completedOperation != Operation::RX)
+            {
+                ++rxDoneOutsideRx;
+            }
+#endif
             pendingAck = result->raw;
         }
         if (pendingAck != 0)

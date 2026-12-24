@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "boards": [
+    {
+      "id": "gatas_custom",
+      "type": "openace",
+      "url": "http://192.168.178.227",
+      "radios": ["Sx1262_0", "Sx1262_1"]
+    },
+    {
+      "id": "gatas_dual_lr2021",
+      "type": "openace",
+      "url": "http://192.168.178.143",
+      "radios": ["Lr2021_0", "Lr2021_1"]
+    }
+  ],
+  "tests": [
+    {
+      "name": "sub-ghz-radio-protocols",
+      "type": "protocol_transceiver",
+      "boards": ["gatas_custom", "gatas_dual_lr2021"],
+      "protocols": ["FLARM", "ADSL", "OGN"],
+      "directions": ["1-to-2", "2-to-1"]
+    },
+    {
+      "name": "lr2021-1-adsb-receive",
+      "type": "adsb_receive",
+      "board": "gatas_dual_lr2021",
+      "radio": "Lr2021_1"
+    }
+  ]
+}

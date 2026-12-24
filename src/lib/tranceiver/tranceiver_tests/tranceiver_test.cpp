@@ -73,6 +73,20 @@ TEST_CASE("LR2021 drains fixed GFSK captures without consuming a partial packet"
     REQUIRE(RadioTest::response.size() == RadioTest::responseOffset);
 }
 
+TEST_CASE("LR2021 records an RX completion with an empty fixed-packet FIFO")
+{
+    Fixture f;
+    f.radio.configure(parameters, false, 0);
+    f.radio.listen();
+    RadioTest::reset();
+    lrReply({0, 52, 80, 80, 0, 0});
+    lrReply({0, 0});
+    f.radio.receiveGFSKPacket();
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(0 == f.radio.received());
+    REQUIRE(1 == f.radio.emptyFifoCount());
+}
+
 TEST_CASE("LR2021 preserves variable packet boundaries or recovers when metadata is lost")
 {
     Fixture f;
@@ -158,6 +172,8 @@ TEST_CASE("LR2021 explicit LoRa drains a rejected packet before accepting the ne
     RadioTest::reset();
     RadioTest::response = {0, 0, 0, 0x44, 0, 0}; // CRC_ERROR + RX_DONE.
     REQUIRE(f.radio.serviceIrq());
+    REQUIRE(1 == f.radio.discardedIrqCount());
+    REQUIRE((f.radio.lastErrorIrq() & LR20XX_SYSTEM_IRQ_CRC_ERROR) != 0);
     lrPacketCount(1, true);
     lrReply({0, 4, 0, 80, 80, 0, 0, 0, 0});
     lrPacketCount(1, true);
@@ -170,6 +186,7 @@ TEST_CASE("LR2021 explicit LoRa drains a rejected packet before accepting the ne
 
     RadioTest::response.insert(RadioTest::response.end(), {0, 0, 0, 4, 0, 0}); // RX_DONE only.
     REQUIRE(f.radio.serviceIrq());
+    REQUIRE(1 == f.radio.discardedIrqCount());
     lrPacketCount(2, true);
     lrReply({0, 6, 0, 80, 80, 0, 0, 0, 0});
     lrPacketCount(2, true);
@@ -258,6 +275,27 @@ TEST_CASE("variable FSK length and LoRa coding rate are restored for RX")
     f.radio.configure(values, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(command(0x0220)[3] == 0x10);
+}
+
+TEST_CASE("LR2021 switches from variable HDR to fixed-length OGN packet settings")
+{
+    Fixture f;
+    auto hdrLink = ognLinkConfig;
+    hdrLink.pcId = 5;
+    hdrLink.configuredProtocol = GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR;
+    hdrLink.manchester = false;
+    hdrLink.packetLength = 0;
+    const GATAS::RadioParameters hdr{&hdrLink, parameters.frequency, 869'525'000, 0};
+    f.radio.configure(hdr, false, 0);
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(command(0x0241)[5] == 1);
+    REQUIRE(command(0x0241)[7] == 202);
+
+    RadioTest::writes.clear();
+    f.radio.configure(parameters, false, 0);
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(command(0x0241)[5] == 0);
+    REQUIRE(command(0x0241)[7] == 52);
 }
 
 TEST_CASE("unsupported RF settings fail instead of using stale settings")

@@ -63,6 +63,12 @@ protected:
     uint32_t fifoOverruns = 0;
     uint32_t partialFifo = 0;
     uint32_t rearmFailures = 0;
+#if GATAS_DEBUG == 1
+    uint32_t rxDoneOutsideRx = 0;
+    uint32_t rxEmptyFifo = 0;
+    uint32_t rxDiscardedIrq = 0;
+    uint32_t lastRxErrorIrq = 0;
+#endif
     uint16_t radioVersion = 0;
 
     static constexpr GATAS::LinkLayerConfig PROTOCOL_NONE{0, GATAS::ConspicuityProtocol::NONE, false, 0, 16, 64, 0, {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}, GATAS::CombinedRadioRx::None, false, 1, 0}; // NONE

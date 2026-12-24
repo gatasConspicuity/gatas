@@ -29,6 +29,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Run tests that require a second GATAS transmitting radio traffic",
     )
     group.addoption(
+        "--board-plan",
+        default=os.environ.get("OPENACE_BOARD_PLAN"),
+        help="JSON board and test plan (or set OPENACE_BOARD_PLAN)",
+    )
+    group.addoption(
         "--cobs-ble-address",
         default=os.environ.get("OPENACE_BLE_ADDRESS"),
         help="BLE address or macOS device UUID for the COBS stream test",

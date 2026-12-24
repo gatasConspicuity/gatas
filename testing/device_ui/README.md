@@ -22,6 +22,93 @@ Reversible UI and API tests:
 OPENACE_DEVICE_URL=http://192.168.178.227 .venv/bin/pytest
 ```
 
+To run only the transceiver test, use the
+[two-board plan](board_plans/gatas_two_boards.json), which tests FLARM, ADS-L
+and OGN over both radio slots on each board, then checks ADS-B reception on the
+1090 MHz-capable LR2021_1 on board 143:
+
+```bash
+cd /Volumes/ext/GATAS/firmware/testing/device_ui
+
+.venv/bin/pytest -s --run-radio-traffic \
+  --board-plan board_plans/gatas_two_boards.json tests/test_protocol_transceiver.py
+```
+
+Each board has an `id`, device `type`, `url` and `radios`. Set `radios` to
+`"auto"` or a list such as `["Sx1262_0", "Sx1262_1"]`. An explicitly selected
+radio may be inactive in the current module list; its hardware profile must
+define it, and the test temporarily enables it. A `protocol_transceiver` test
+names two board IDs, protocols and directions. `1-to-2` transmits from the
+first board to the second; `2-to-1` reverses them. An `adsb_receive` test names
+one board and one radio. Plans support OpenAce `protocol_transceiver` and
+`adsb_receive` checks. The plan is validated before it contacts either device.
+Environment-based selection remains available when no plan is supplied: use
+`OPENACE_DEVICE_URL`, `OPENACE_DEVICE_2_URL`,
+and optionally `OPENACE_DEVICE_1_RADIOS`, `OPENACE_DEVICE_2_RADIOS`,
+`OPENACE_PROTOCOLS` and `OPENACE_DIRECTIONS`.
+
+Both devices must run **debug firmware**, have distinct aircraft addresses,
+clean configurations and matching RAM and flash. Configure `StaticGPS`
+latitude and longitude on both boards and ensure their configured NTP servers
+are reachable.
+They must enable the three protocol modules, both radio tuners and GpsDecoder.
+The protocol test selects radios that advertise Gfsk868 in their hardware
+profiles, including configured slots that are currently inactive. The
+capability list does not establish what antenna is connected;
+ensure the selected radios' RF paths and antennas support sub-GHz TX and RX.
+The ADS-B receive test requires Ook1090 and ADSBDecoder on its selected board.
+It configures ADS-B RX only on that radio and requires at least three radio
+packets plus one CRC-valid DF17 decode within 180 seconds. This check depends on
+live 1090 MHz traffic reaching the antenna; without it, the case fails with the
+observed packet and decoder counters.
+
+For each radio pairing, the test temporarily enables `StaticGPS` and disables
+the L76B and UbloxM8N hardware GNSS modules, isolates one radio on each board,
+saves the temporary configuration and restarts the devices. Each protocol case
+restarts both boards so the receiver starts from a clean radio configuration.
+Before each case, it waits up to 120 seconds for the configured board(s) to
+report StaticGPS fix quality 1 and at least one successful NTP update before
+the observation begins. The
+original module configuration is restored afterward. Fix quality and NTP
+success do not measure the actual timing difference between the boards.
+
+The test includes radios whose `txEnabled` setting was false: each selected
+radio is enabled for transmission when it is the sender and is set to
+receive-only when it is the receiver. The original `txEnabled` settings are
+restored after the test. It pairs radios round-robin so every selected radio is
+tested in both directions for each protocol; it does not test every possible
+combination of radios. Each radio case requires at least three transmitted,
+received, encoded and decoded packets and a tracker entry for the transmitting
+board and protocol. ADS-B requires three received radio packets and one
+CRC-valid DF17 frame; the report records that decoded frame count and uses
+`DF17` as its source. Counters are not per-aircraft,
+so other traffic on the same protocol can contribute to the receive count;
+the tracker entry confirms the peer was seen but does not prove all three
+decoded packets came from it. ADS-L reception can alternate between M-band
+(`ADSL`) and HDR (`ADSL Hdr`); either source is accepted for the peer, and the
+packet counts do not have to match. The test restores and restarts both devices in
+cleanup; an interruption or loss of connectivity can prevent restoration.
+At the end, a table is printed and saved in this directory as a timestamped
+`transceiver-results-*.md` file. It records radio packets sent and received,
+protocol positions encoded and decoded, whether the peer was seen, and the
+result of each planned case. A dash means no count was observed. The file is
+updated during the run, so an interrupted run retains its last observations.
+Before changing either board, the test writes a private recovery file containing
+only the affected module list, aircraft protocols and radio TX settings. Its
+path is printed before testing, and the file is deleted after a verified
+restore. If cleanup cannot reach a board, reconnect or power-cycle it and run:
+
+```bash
+.venv/bin/python -m tests.test_protocol_transceiver --restore RECOVERY_FILE
+```
+
+Recovery checks the device identity, restores and saves those settings, then
+restarts the board and verifies the restored values. It does not store Wi-Fi
+credentials or a complete configuration snapshot.
+It prints each case and can take several minutes. Debug mode is required, but
+the current firmware's debug-specific faster transmission scheduling is
+commented out, so the test uses the device's reported transmission interval.
+
 Run one area:
 
 ```bash

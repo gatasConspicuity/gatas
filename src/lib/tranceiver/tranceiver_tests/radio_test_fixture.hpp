@@ -104,6 +104,9 @@ public:
     using Lr2021::receiveLORAPacket;
     bool serviceIrq() { return readIrq().has_value(); }
     uint32_t received() const { return statistics.receivedPackets; }
+    uint32_t emptyFifoCount() const { return rxEmptyFifo; }
+    uint32_t discardedIrqCount() const { return rxDiscardedIrq; }
+    uint32_t lastErrorIrq() const { return lastRxErrorIrq; }
     uint32_t offset() const { return offsetHz; }
     static int32_t hardwareValue(const Configuration &config, etl::string_view name, etl::string_view key, int32_t fallback)
     {

@@ -462,6 +462,13 @@ etl::optional<AbstractTransceiver::Irq> Lr2021::readIrq()
     if (raw & LR20XX_SYSTEM_IRQ_RX_DONE)
     {
         ++rxDoneIrqs;
+#if GATAS_DEBUG == 1
+        if (discardPacket)
+        {
+            ++rxDiscardedIrq;
+            lastRxErrorIrq = raw;
+        }
+#endif
         events |= IRQ_RX_DONE;
     }
     if (raw & LR20XX_SYSTEM_IRQ_TX_DONE)
@@ -572,6 +579,12 @@ void Lr2021::receivePacket(uint16_t length, int16_t rssi, etl::optional<uint16_t
     {
         return;
     }
+#if GATAS_DEBUG == 1
+    if (available == 0)
+    {
+        ++rxEmptyFifo;
+    }
+#endif
     if (length == 0 || length > 255 || available > 256 || (packetCount && available < length))
     {
         halError = true;

@@ -151,6 +151,12 @@ Firmware code favors fixed-size containers and predictable memory behavior. Pref
 
 - Keep device tests, simulators, monitoring tools and test procedures under `testing/`. Update [the testing index](testing/README.md) when adding or moving them.
 - Desktop tests use Catch2 with mocks in `src/lib/mocks/` for FreeRTOS, pico-sdk, and hardware APIs.
+- Put reusable Pico SDK, hardware and lwIP mock headers in `src/lib/mocks/`,
+  including `pico/cyw43_arch.h`, `pico/stdlib.h`, `hardware/i2c.h`, `lwip/def.h`, `lwip/dns.h`,
+  `lwip/ip_addr.h`, `lwip/pbuf.h` and `lwip/udp.h`. Keep test-specific state
+  and behavior in fixtures; use a target-specific mock include directory only
+  when that test needs behavior different from the shared stub. Prefer the
+  shared header over duplicating a platform header under a test directory.
 - Unit tests under `src/lib` may include headers and compile or link production code from their own module and the shared `core`, `utils`, and `config` modules. Use real INI parsing when configuration behavior matters and `MockConfig` when the test only needs preset values. Use mocks or fakes for other firmware modules. Keep tests that exercise real interactions between feature modules under `testing/integration/`.
 - Top-level desktop test aggregation is defined in `src/CMakeLists.txt`.
 - When changing a module that already has tests, run the relevant existing tests. Add or update focused coverage when a behavior change or regression needs it.
