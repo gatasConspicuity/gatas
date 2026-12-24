@@ -37,6 +37,7 @@ public:
     {
         REQUEST,
         ROUND_TRIP_TOO_LONG,
+        TIMEOUT,
     };
 
     using ServerName = etl::string<32>;
@@ -49,6 +50,7 @@ private:
     static constexpr size_t NTP_PACKET_SIZE = 48;
     static constexpr uint32_t NTP_TO_UNIX_EPOCH_SECONDS = 2'208'988'800UL;
     static constexpr uint64_t MAX_ROUND_TRIP_MS = 50; // any round trip time higher than this value might indicate jitter and will result in incorrect timings
+    static constexpr uint32_t REQUEST_TIMEOUT_US = 5'000'000;
 
     ServerName server;
     TimeCallback timeCallback;
@@ -56,6 +58,10 @@ private:
     FailureCallback failureCallback;
     udp_pcb *pcb = nullptr;
     uint32_t ntpRequestSendUs = 0;
+    uint32_t requestStartedUs = 0;
+    uint32_t requestSequence = 0;
+    uint8_t requestTransmitTimestamp[8] = {};
+    ip_addr_t requestAddress = {};
     bool dnsPending = false;
     bool processPending = false;
 
@@ -90,7 +96,5 @@ public:
     /** Starts an asynchronous NTP request, returning whether it was started. */
     bool requestTime();
 
-    bool isPending() const {
-        return processPending;
-    }
+    bool isPending() const;
 };

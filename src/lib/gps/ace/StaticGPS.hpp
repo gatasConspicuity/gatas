@@ -51,6 +51,7 @@ private:
         NTP_FAILED = 1 << 3,               // Schedule a retry after an NTP failure.
         NTP_SERVER_UPDATED = 1 << 4,       // Apply the newly configured NTP server.
         NTP_ROUND_TRIP_TOO_LONG = 1 << 5,  // Count and retry a rejected slow NTP response.
+        NTP_TIMEOUT = 1 << 6,              // Count and retry a missing DNS or NTP response.
     };
     using ServerName = etl::string<32>;
     struct
@@ -59,6 +60,7 @@ private:
         uint32_t ntpSyncs = 0;
         uint32_t ntpErrors = 0;
         uint32_t ntpRoundTripRejected = 0;
+        uint32_t ntpTimeouts = 0;
         uint32_t invalidTime = 0;
         uint32_t ntpLargeChanges = 0;
     } staticStatistics;
