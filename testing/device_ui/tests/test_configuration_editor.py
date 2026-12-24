@@ -105,8 +105,14 @@ def test_editor_applies_and_flash_persists_configuration(page: Page, api: Device
         assert api.get('/api/Config.ini') == stored
         flash = page.get_by_role('button', name='Flash')
         expect(flash).to_be_enabled()
-        flash.click()
+        # Flash triggers a store reload; wait for its final INI read before
+        # issuing a separate request from the test client.
+        with page.expect_response('**/api/Config/status.ini', timeout=15000) as reload_status:
+            flash.click()
         expect(flash).to_be_disabled(timeout=15000)
+        response = reload_status.value
+        assert response.status == 200
+        assert response.finished() is None
         status = api.get_section('status')
         assert status['dirty'] is False
         assert status['pStoreSize'] > 0
