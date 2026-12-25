@@ -1,178 +1,192 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
+#include <iterator>
 
-#include "etl/array.h"
 #include "etl/optional.h"
-
 #include "models.hpp"
 #include "spinlockguard.hpp"
+#include "pico/time.h"
 
-// Forward declaration avoids the coreutils/messages/ownshipstate include cycle.
 namespace CoreUtils
 {
-    uint64_t msSinceEpoch();
+    uint32_t timeUs32();
+    float pressureAltitudeFromHpa(float pressureHpa);
 }
 
 namespace GATAS
 {
-    struct BarometricPressureSample
-    {
-        BarometricPressure value{};
-        uint64_t msSinceEpoch = 0;
-        bool valid = false;
-        float pressureAltitudeMetres = 0.0f;
-    };
-
-    // Local update metadata only; never part of the pressure model or wire format.
-    enum class BarometricSource : uint8_t
-    {
-        Internal,
-        External
-    };
-
-    struct SelectedPressureAltitude
+    struct PressureOffsetEstimate
     {
         float metres;
-        BarometricSource origin;
-        PressureSource method;
+        PressureSource source;
+        uint32_t observedMs;
     };
 
-    struct OwnshipPressureState
-    {
-        static constexpr size_t METHOD_COUNT =
-            static_cast<size_t>(PressureSource::PRESSURE_SOURCE_NO_ITEMS);
-        static constexpr size_t ORIGIN_COUNT = 2;
-
-        etl::array<etl::array<BarometricPressureSample, METHOD_COUNT>, ORIGIN_COUNT> samples{};
-
-        BarometricPressureSample &sample(BarometricSource origin, PressureSource method)
-        {
-            return samples[static_cast<size_t>(origin)][static_cast<size_t>(method)];
-        }
-
-        const BarometricPressureSample &sample(BarometricSource origin, PressureSource method) const
-        {
-            return samples[static_cast<size_t>(origin)][static_cast<size_t>(method)];
-        }
-    };
-
-    /**
-     * Inject one instance into producers and consumers. Initialize before use.
-     * Retain the latest sample per origin and method. Selection uses one coherent
-     * pressure snapshot; location is a separate snapshot.
-     */
     class OwnshipState
     {
-        SynchronizedValue<OwnshipPressureState> pressure;
-        static bool validPressure(float value)
+    private:
+        struct Reading
         {
-            return std::isfinite(value) && value >= 1.0f && value <= 1100.0f;
-        }
+            uint64_t observedUs = UINT64_MAX;
+            float offset = INVALID_BARO_ALTITUDE;
+        };
 
-        static uint64_t maxAgeMs(PressureSource source)
+        static constexpr PressureSource priority[] = {
+            PressureSource::SensorInternal,
+            PressureSource::ADSBOwnship,
+            PressureSource::SensorExternal,
+            PressureSource::ADSBDerived,
+            PressureSource::CalculatedInternal,
+            PressureSource::CalculatedExternal,
+        };
+
+        static constexpr uint64_t pressureMaxAgeUs(PressureSource source)
         {
             switch (source)
             {
-            case PressureSource::PressureSensor:
-                return 5'000;
-
-            case PressureSource::Calculated:
-                return 5'000;
-
+            case PressureSource::ADSBOwnship:
+                return 30'000'000ULL;
+            case PressureSource::ADSBDerived:
+                return 1'800'000'000ULL;
             default:
-                return 5'000;
+                return 3'600'000'000ULL;
             }
         }
 
-        static bool fresh(
-            bool valid,
-            uint64_t timestamp,
-            uint64_t now,
+        SynchronizedValue<Reading> pressure[std::size(priority)];
+
+        void storePressureOffset(
+            float offsetMetres,
             PressureSource source)
         {
-            // Reject future samples before subtraction, including after a clock correction.
-            return valid &&
-                   timestamp <= now &&
-                   now - timestamp <= maxAgeMs(source);
+            for (std::size_t i = 0; i < std::size(priority); ++i)
+            {
+                if (priority[i] == source)
+                {
+                    pressure[i].store(offsetMetres == INVALID_BARO_ALTITUDE
+                                          ? Reading{}
+                                          : Reading{time_us_64(), offsetMetres});
+
+                    return;
+                }
+            }
         }
 
     public:
+        static constexpr uint32_t OWNSHIP_POSITION_MAX_AGE_US = 5'000'000;
+
         SynchronizedValue<OwnshipPositionInfo> location;
-
-        void updateBarometricPressure(
-            BarometricSource origin,
-            const BarometricPressure &value,
-            uint64_t msSinceEpoch = CoreUtils::msSinceEpoch())
-        {
-            GATAS_ASSERT(origin == BarometricSource::Internal || origin == BarometricSource::External,
-                         "Invalid pressure origin");
-            GATAS_ASSERT(static_cast<uint8_t>(value.source) <
-                             static_cast<uint8_t>(PressureSource::PRESSURE_SOURCE_NO_ITEMS),
-                         "Invalid pressure source");
-            const bool valid = validPressure(value.pressurehPa);
-            // Standard-pressure altitude, referenced to 1013.25 hPa. The tropospheric
-            // approximation applies below approximately 11 km; QNH is not required.
-            // Calculate outside the spinlock and only for valid pressure samples.
-            const float altitudeMetres = valid
-                ? 44330.0f * (1.0f - powf(value.pressurehPa / 1013.25f, 0.190295f))
-                : 0.0f;
-            const BarometricPressureSample sample{value, msSinceEpoch, valid, altitudeMetres};
-            pressure.update(
-                [&](OwnshipPressureState &state)
-                {
-                    state.sample(origin, value.source) = sample;
-                });
-        }
-
-        OwnshipPressureState loadPressureState() const
-        {
-            return pressure.load();
-        }
-
-        // Return the best fresh pressure altitude and the origin/method selected with it.
-        etl::optional<SelectedPressureAltitude> selectedPressureAltitude(
-            uint64_t nowMsSinceEpoch = CoreUtils::msSinceEpoch()) const
-        {
-            const auto snapshot = pressure.load();
-
-            // Preserve the existing priority: internal before external, then measured
-            // before calculated within each origin. Keep lower-priority samples for failover.
-            constexpr BarometricSource origins[] = {BarometricSource::Internal, BarometricSource::External};
-            constexpr PressureSource methods[] = {PressureSource::PressureSensor, PressureSource::Calculated,
-                                                  PressureSource::Unavailable};
-            for (const auto origin : origins)
-            {
-                for (const auto method : methods)
-                {
-                    const auto &sample = snapshot.sample(origin, method);
-                    if (!fresh(sample.valid, sample.msSinceEpoch, nowMsSinceEpoch, method))
-                    {
-                        continue;
-                    }
-                    return SelectedPressureAltitude{sample.pressureAltitudeMetres, origin, method};
-                }
-            }
-
-            // No fresh pressure: GPS height alone is not pressure altitude.
-            return etl::nullopt;
-        }
-
-        // Returns pressure altitude in metres from the best fresh ambient pressure.
-        etl::optional<float> calculatePressureAltitude(
-            uint64_t nowMsSinceEpoch = CoreUtils::msSinceEpoch()) const
-        {
-            if (const auto selected = selectedPressureAltitude(nowMsSinceEpoch))
-            {
-                return selected->metres;
-            }
-            return etl::nullopt;
-        }
 
         void init(spin_lock_t *lock)
         {
             location.init(lock);
-            pressure.init(lock);
+            location.store(OwnshipPositionInfo{});
+
+            for (auto &reading : pressure)
+            {
+                reading.init(lock);
+                reading.store(Reading{});
+            }
+        }
+
+        // Pressure altitude minus WGS84 ellipsoid height.
+        void setPressureOffset(float offsetMetres, PressureSource source)
+        {
+            if (std::isfinite(offsetMetres) && offsetMetres != INVALID_BARO_ALTITUDE)
+            {
+                storePressureOffset(offsetMetres, source);
+            }
+        }
+
+        // Convert measured ambient pressure in hPa to
+        // a pressure altitude offset at the current position.
+        void updateBarometricPressure(
+            float pressureHpa,
+            PressureSource source)
+        {
+
+            if (pressureHpa == INVALID_PRESSSURE_HPA)
+            {
+                storePressureOffset(INVALID_BARO_ALTITUDE, source);
+                return;
+            }
+
+            if (!std::isfinite(pressureHpa) ||
+                pressureHpa <= 0.0f)
+            {
+                return;
+            }
+
+            const auto fix = location.load();
+
+            const uint32_t ageUs =
+                CoreUtils::timeUs32() - fix.timestamp;
+
+            if (fix.timestamp == 0 ||
+                ageUs > OWNSHIP_POSITION_MAX_AGE_US)
+            {
+                return;
+            }
+
+            const float pressureAltitude = CoreUtils::pressureAltitudeFromHpa(pressureHpa);
+
+            const float offset =
+                pressureAltitude -
+                static_cast<float>(fix.ellipseHeight);
+
+            setPressureOffset(offset, source);
+        }
+
+        // Pressure altitude in metres at the current ownship fix.
+        etl::optional<float> getPressureAltitude(bool measuredOnly = false) const
+        {
+            const auto fix = location.load();
+            if (fix.timestamp == 0 || CoreUtils::timeUs32() - fix.timestamp > OWNSHIP_POSITION_MAX_AGE_US)
+            {
+                return etl::nullopt;
+            }
+            if (const auto offset = bestPressureOffset(measuredOnly))
+            {
+                return static_cast<float>(fix.ellipseHeight) + offset->metres;
+            }
+            return etl::nullopt;
+        }
+
+        // Return the highest-priority reading that has
+        // not expired.
+        etl::optional<PressureOffsetEstimate>
+        bestPressureOffset(bool measuredOnly = false) const
+        {
+            const auto nowUs = time_us_64();
+            for (std::size_t i = 0; i < std::size(priority); ++i)
+            {
+                if (measuredOnly && priority[i] != PressureSource::SensorInternal &&
+                    priority[i] != PressureSource::SensorExternal)
+                {
+                    continue;
+                }
+                const auto reading = pressure[i].load();
+
+                if (reading.observedUs == UINT64_MAX)
+                {
+                    continue;
+                }
+
+                if (nowUs > reading.observedUs && nowUs - reading.observedUs > pressureMaxAgeUs(priority[i]))
+                {
+                    continue;
+                }
+
+                return PressureOffsetEstimate{
+                    reading.offset,
+                    priority[i],
+                    static_cast<uint32_t>(
+                        reading.observedUs / 1000ULL)};
+            }
+
+            return etl::nullopt;
         }
     };
 }

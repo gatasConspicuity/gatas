@@ -1,7 +1,7 @@
 #include "../StaticGPS.hpp"
 
 #include <cmath>
-#include <inttypes.h>
+#include <cinttypes>
 #include <ctime>
 
 #include "ace/coreutils.hpp"
@@ -10,7 +10,7 @@
 #include "etl/string_stream.h"
 
 StaticGPS::StaticGPS(etl::imessage_bus &bus, const Configuration &config)
-    : AbstractGnss(bus, NAME, GATAS::PinTypeMap{}, true, 0, false),
+    : AbstractGnss(bus, NAME, UINT8_MAX, UINT8_MAX, UINT8_MAX, true, 0, false),
       locationData(CoreUtils::sharedSpinLock()),
       newServerName(CoreUtils::sharedSpinLock()),
       ntpClient(NtpClient::TimeCallback::create<StaticGPS, &StaticGPS::onNtpTime>(*this),
@@ -143,7 +143,7 @@ void StaticGPS::task()
             nextNtpAttemptUs = nowUs + (applyNtpResult() ? NTP_REFRESH_INTERVAL_US : NTP_RETRY_INTERVAL_US);
         }
 
-        if ((notification & (NTP_FAILED | NTP_ROUND_TRIP_TOO_LONG)) != 0)
+        if ((notification & (NTP_FAILED | NTP_ROUND_TRIP_TOO_LONG | NTP_TIMEOUT)) != 0)
         {
             pendingNtpSamples = 0;
             staticStatistics.ntpErrors += 1;
@@ -152,6 +152,10 @@ void StaticGPS::task()
         if ((notification & NTP_ROUND_TRIP_TOO_LONG) != 0)
         {
             staticStatistics.ntpRoundTripRejected += 1;
+        }
+        if ((notification & NTP_TIMEOUT) != 0)
+        {
+            staticStatistics.ntpTimeouts += 1;
         }
 
         if ((notification & NTP_SERVER_UPDATED) != 0)
@@ -178,8 +182,6 @@ void StaticGPS::task()
 
         if (wifiConnected && nowUs >= nextNtpAttemptUs)
         {
-            staticStatistics.ntpRequests += 1;
-
             // First copy the data, then apply the NTP result
             if (hasNewServerData && !ntpClient.isPending())
             {
@@ -189,12 +191,11 @@ void StaticGPS::task()
             }
             if (ntpClient.requestTime())
             {
-                nextNtpAttemptUs = nowUs + NTP_REFRESH_INTERVAL_US;
+                staticStatistics.ntpRequests += 1;
             }
-            else
-            {
-                nextNtpAttemptUs = nowUs + NTP_RETRY_INTERVAL_US;
-            }
+            // Check pending requests at the retry interval; a lost reply
+            // must not postpone the next attempt for the refresh period.
+            nextNtpAttemptUs = nowUs + NTP_RETRY_INTERVAL_US;
         }
 
         if ((notification & SEND_SENTENCES) != 0)
@@ -325,9 +326,15 @@ void StaticGPS::onNtpPps(int32_t offsetUs)
 
 void StaticGPS::onNtpFailure(NtpClient::Failure failure)
 {
-    const uint32_t notification = failure == NtpClient::Failure::ROUND_TRIP_TOO_LONG
-                                      ? NTP_ROUND_TRIP_TOO_LONG
-                                      : NTP_FAILED;
+    uint32_t notification = NTP_FAILED;
+    if (failure == NtpClient::Failure::ROUND_TRIP_TOO_LONG)
+    {
+        notification = NTP_ROUND_TRIP_TOO_LONG;
+    }
+    else if (failure == NtpClient::Failure::TIMEOUT)
+    {
+        notification = NTP_TIMEOUT;
+    }
     xTaskNotify(staticTaskHandle, notification, eSetBits);
 }
 
@@ -412,6 +419,7 @@ void StaticGPS::getData(etl::string_stream &stream, const etl::string_view path)
     stream << ",\"ntpSyncs:k\":" << staticStatistics.ntpSyncs;
     stream << ",\"ntpErrors:err\":" << staticStatistics.ntpErrors;
     stream << ",\"ntpRoundTripsRejected:err\":" << staticStatistics.ntpRoundTripRejected;
+    stream << ",\"ntpTimeouts:err\":" << staticStatistics.ntpTimeouts;
     stream << ",\"ntpLargeChangesHeld:err\":" << staticStatistics.ntpLargeChanges;
     stream << ",\"invalidTimeCycles:err\":" << staticStatistics.invalidTime;
     stream << "}";

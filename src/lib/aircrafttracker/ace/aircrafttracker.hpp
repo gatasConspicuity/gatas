@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -23,7 +23,7 @@
  * Client that can connect to a host and a port and expect to receive line terminated NMEA Messages
  * Part of this code taken from the example from Raspbery
  */
-class AircraftTracker : public BaseModule, public etl::message_router<AircraftTracker, GATAS::ConfigUpdatedMsg, GATAS::RadioTxPositionRequestMsg, GATAS::IngressAircraftPositionMsg, GATAS::IngressAircraftPositionsMsg, GATAS::OwnshipPositionMsg, GATAS::Every5SecMsg>
+class AircraftTracker : public BaseModule, public etl::message_router<AircraftTracker, GATAS::ConfigUpdatedMsg, GATAS::RadioTxPositionRequestMsg, GATAS::IngressAircraftPositionMsg, GATAS::IngressAircraftPositionsMsg, GATAS::OwnshipPositionMsg, GATAS::Every5SecMsg, GATAS::Every30SecMsg>
 {
 private:
     mutable SemaphoreHandle_t trackedAircraftMutex = nullptr;
@@ -76,8 +76,8 @@ private:
     etl::queue_spsc_atomic<Tx_Struct, 1, etl::memory_model::MEMORY_MODEL_SMALL> tXqueue;
 
     using ProtocolRadPattern = GATAS::AntennaRadiationPattern<GATAS_STATSCOLLECTOR_NUM_RADIALS>;
-    etl::array<ProtocolRadPattern, static_cast<uint8_t>(GATAS::DataSource::_TRANSPROTOCOLS)> antennaRadiationPattern;
-    const GATAS::OwnshipState &ownshipState;
+    etl::array<ProtocolRadPattern, GATAS::RADIO_PROTOCOLS.size()> antennaRadiationPattern;
+    GATAS::OwnshipState &ownshipState;
     bool ownshipPositionValid = false;
 
     enum TaskState : uint32_t
@@ -85,7 +85,8 @@ private:
         TIMER = 1 << 1,
         NEW = 1 << 2,
         MAINTAIN = 1 << 3,
-        CLOSEST_10 = 1 << 4
+        CLOSEST_10 = 1 << 4,
+        ESTIMATE_PRESSURE = 1 << 5
     };
 
     void on_receive_unknown(const etl::imessage &msg);
@@ -94,6 +95,7 @@ private:
     void on_receive(const GATAS::IngressAircraftPositionsMsg &msg);
     void on_receive(const GATAS::RadioTxPositionRequestMsg &msg);
     void on_receive(const GATAS::Every5SecMsg &msg);
+    void on_receive(const GATAS::Every30SecMsg &msg);
     void on_receive(const GATAS::OwnshipPositionMsg &msg);
     static void aircraftTrackerTrampoline(void *arg);
     static void sendTimerCallback(TimerHandle_t timer);
@@ -109,7 +111,7 @@ private:
 
 public:
     static constexpr const etl::string_view NAME = "AircraftTracker";
-    AircraftTracker(etl::imessage_bus &bus, const Configuration &config, const GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME), ownshipState(ownshipState_)
+    AircraftTracker(etl::imessage_bus &bus, const Configuration &config, GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME), ownshipState(ownshipState_)
     {
         on_receive(GATAS::ConfigUpdatedMsg{config, Configuration::NAME});
     }

@@ -81,7 +81,7 @@
 #else
 /* Static idle and timer task storage now lives in .bss, so return the equivalent
  * space from the FreeRTOS heap to the libc heap used for module allocation. */
-#define configTOTAL_HEAP_SIZE                   (60*1024)
+#define configTOTAL_HEAP_SIZE                   (54*1024)
 #endif
 #define configAPPLICATION_ALLOCATED_HEAP        0
 
@@ -125,6 +125,36 @@ configRUN_TIME_COUNTER_TYPE getRuntimeCounterValue();
 #define configUSE_APPLICATION_TASK_TAG          0
 #endif
 
+// Print the existing task runtime and stack-watermark report when requested.
+#ifdef GATAS_FREERTOS_DIAGNOSTICS
+#undef configGENERATE_RUN_TIME_STATS
+#undef configSHOW_RUN_TIME_STATS
+#undef configUSE_TRACE_FACILITY
+#undef configUSE_STATS_FORMATTING_FUNCTIONS
+#define configGENERATE_RUN_TIME_STATS           1
+#define configSHOW_RUN_TIME_STATS               1
+#define configUSE_TRACE_FACILITY                1
+#define configUSE_STATS_FORMATTING_FUNCTIONS    1
+#define configRUN_TIME_COUNTER_TYPE             uint32_t
+#define configRECORD_STACK_HIGH_ADDRESS         1
+void configureRuntimeStatsTimer(void);
+configRUN_TIME_COUNTER_TYPE getRuntimeCounterValue(void);
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() configureRuntimeStatsTimer()
+#define portGET_RUN_TIME_COUNTER_VALUE() getRuntimeCounterValue()
+#endif
+
+// Use the existing microsecond timer without starting the UART diagnostics task.
+#ifdef GATAS_MODE_S_PROFILE
+#undef configGENERATE_RUN_TIME_STATS
+#undef configSHOW_RUN_TIME_STATS
+#define configGENERATE_RUN_TIME_STATS 1
+#define configSHOW_RUN_TIME_STATS 0
+void configureRuntimeStatsTimer(void);
+uint32_t getRuntimeCounterValue(void);
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() configureRuntimeStatsTimer()
+#define portGET_RUN_TIME_COUNTER_VALUE() getRuntimeCounterValue()
+#endif
+
 /* Co-routine related definitions. */
 #define configUSE_CO_ROUTINES                   0
 #define configMAX_CO_ROUTINE_PRIORITIES         1
@@ -133,7 +163,9 @@ configRUN_TIME_COUNTER_TYPE getRuntimeCounterValue();
 #define configUSE_TIMERS                        1
 #define configTIMER_TASK_PRIORITY               ( configMAX_PRIORITIES - 1 )
 #define configTIMER_QUEUE_LENGTH                15
-#define configTIMER_TASK_STACK_DEPTH            1024
+// 25-Nov-2026 Chsnge drorm 1024 to 128
+// 22-Dec-2026 Chsnge drorm 128 to 160
+#define configTIMER_TASK_STACK_DEPTH            160
 
 /* Interrupt nesting behaviour configuration. */
 /*

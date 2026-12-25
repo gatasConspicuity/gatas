@@ -1,0 +1,1 @@
+add_transceiver_test(tranceiver_profile_test tranceiver_profile_test.cpp)

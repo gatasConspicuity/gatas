@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "ace/constants.hpp"
 #include "ace/models.hpp"
@@ -19,7 +19,7 @@
 /**
  * ADSBDecoder decodes ADSB message from a ADSB device and forwards that as NMEA Strings
  */
-class ADSBDecoder : public BinaryReceiver, etl::message_router<ADSBDecoder, GATAS::ConfigUpdatedMsg, GATAS::Every5SecMsg, GATAS::AdapativeRadiusMsg>
+class ADSBDecoder : public BaseModule, etl::message_router<ADSBDecoder, GATAS::ConfigUpdatedMsg, GATAS::Every5SecMsg, GATAS::AdapativeRadiusMsg, GATAS::RadioRxMsg, GATAS::RadioRxManchesterMsg>
 {
 private:
     static constexpr uint8_t MAX_PLANES_TRACKED = 48;
@@ -31,7 +31,15 @@ private:
 private:
     struct
     {
+        // Every decoder input ends in exactly one of processed or dropped.
+        uint32_t framesReceived = 0;
+        // Matches RxDataFrameQueue.framesDispatched for transceiver ingress.
+        uint32_t transceiverFramesReceived = 0;
+        uint32_t framesProcessed = 0;
+        uint32_t framesDropped = 0;
+        uint32_t nonDf17 = 0;
         uint32_t crcErrors = 0;
+        uint32_t correctedFrames = 0;
         uint32_t knownAircraftFull = 0;
         uint32_t ignoredAircraftFull = 0;
         uint32_t totalMsgReceived = 0;
@@ -40,21 +48,53 @@ private:
     } statistics;
 
 
-    AddressCache<MAX_ADDRESS_CACHE_SIZE, 15'000'000> ignoredAirplanes; // A quick cache to store all airplanes that we already know we should not track for up to 30 seconds
+    struct SettingReport
+    {
+        uint32_t count = 0;
+        uint16_t tenthsHpa = 0;
+    };
+
+    // Only the 1090 MHz Manchester input contributes to this snapshot.
+    struct ModeSStats
+    {
+        SettingReport targetState;
+        SettingReport commB;
+        uint32_t decodeUs = 0;
+        uint32_t maxDecodeUs = 0;
+        uint32_t df[32]{};
+        uint32_t shortFrames = 0;
+        uint32_t longFrames = 0;
+        uint32_t manchesterErrors = 0;
+        uint32_t truncated = 0;
+        uint32_t unsupported = 0;
+        uint32_t unverified = 0;
+        uint32_t valid17 = 0;
+        uint32_t invalid17 = 0;
+        uint32_t corrected17 = 0;
+        uint32_t zeroParity11 = 0;
+        uint8_t last11[7]{};
+        uint8_t last17[14]{};
+    } modeS;
+    uint32_t ownIcao = 0;
+
+    void ownAltitude(int32_t feet);
+
+    void modeSData(etl::string_stream &stream) const;
+
+    AddressCache<MAX_ADDRESS_CACHE_SIZE, 30'000'000> ignoredAirplanes; // Recheck filtered aircraft after 30 seconds.
     AdsbDataCollector<MAX_PLANES_TRACKED, 5'000'000> adsbDataCollector;
 
     SemaphoreHandle_t mutex;
     uint32_t filterRadius=100'000;
-    const GATAS::OwnshipState &ownshipState;
+    GATAS::OwnshipState &ownshipState;
     mode_s_t state;
     int32_t filterAbove; // Filter out all aircraft above me in meters. 1000 means all aircraft 1000m or more above me will not get processed
     int32_t filterBelow; // Filter out all aircraft below me in meters. 100 means all aircraft 100m below me or more are not processed
 public:
     static constexpr const etl::string_view NAME = "ADSBDecoder";
-    ADSBDecoder(etl::imessage_bus &bus, const Configuration &config, const GATAS::OwnshipState &ownshipState_) : BinaryReceiver(bus, NAME), mutex(nullptr), filterRadius(100000), ownshipState(ownshipState_)
+    ADSBDecoder(etl::imessage_bus &bus, const Configuration &config, GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME), mutex(nullptr), filterRadius(100000), ownshipState(ownshipState_)
     {
-        filterAbove = config.valueByPath(true, NAME, "filterAbove");
-        filterBelow = config.valueByPath(true, NAME, "filterBelow");
+        getConfiguration(config);
     }
 
     virtual ~ADSBDecoder()
@@ -76,13 +116,10 @@ private:
 
     void on_receive(const GATAS::AdapativeRadiusMsg &msg);
 
-    /**
-     * Change a hex string into a byte array
-     */
-    void on_receive(const GATAS::ADSBMessageBinMsg &msg);
+    void on_receive(const GATAS::RadioRxMsg &msg);
+    void on_receive(const GATAS::RadioRxManchesterMsg &msg);
 
-    virtual void receiveBinary(const uint8_t* data, uint8_t length) override;
-    void processAdsbData(const uint8_t* data, uint8_t length);
+    void processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors = {});
 
     bool outOfAltitudeRange(const GATAS::OwnshipPositionInfo &opi, int32_t otherellipseHeight);
 
@@ -91,5 +128,5 @@ private:
         (void)msg;
     }
 
-    GATAS::AircraftCategory getAircraftCategory(const etl::string_view category) const;
+    static GATAS::AircraftCategory getAircraftCategory(uint8_t typeCode, uint8_t category);
 };

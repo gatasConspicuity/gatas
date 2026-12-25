@@ -1,8 +1,9 @@
 #include "main.h"
-#include "generated/build_time.hpp"
-#include "generated/default_config.hpp"
+#include <generated/build_time.hpp>
+#include <generated/default_config.hpp>
 
 /* System. */
+#include <algorithm>
 #include <stdio.h>
 #include <malloc.h>
 
@@ -45,7 +46,9 @@
 #include "ace/gpsdecoder.hpp"
 #include "ace/acespi.hpp"
 #include "ace/bmp280.hpp"
+#include "ace/bmp580.hpp"
 #include "ace/sx1262.hpp"
+#include "ace/lr2021.hpp"
 #include "ace/radiotunerrx_v2.hpp"
 #include "ace/rxdataframequeue.hpp"
 #include "ace/radiotunertx_v2.hpp"
@@ -85,48 +88,59 @@ uint32_t getFreeHeap(void)
     return getTotalHeap() - m.uordblks;
 }
 
-void registerModules()
-{
-    BaseModule::registerModule(AceSpi::NAMES[0], true);
-    BaseModule::registerModule(AceSpi::NAMES[1], true);
-    BaseModule::registerModule(Bmp280::NAME, true);
-    // BaseModule::registerModule(Config::NAME, true); // Uncomment if needed
-    BaseModule::registerModule(Gdl90Service::NAME, false);
-    BaseModule::registerModule(WifiService::NAME, false);
-    BaseModule::registerModule(Webserver::NAME, false);
-    BaseModule::registerModule(PicoRtc::NAME, false);
-    BaseModule::registerModule(Sx1262::NAMES[0], true);
-    BaseModule::registerModule(Sx1262::NAMES[1], true);
-    BaseModule::registerModule(RadioTunerTx::NAME, false);
-    BaseModule::registerModule(RadioTunerRx::NAME, false);
-    BaseModule::registerModule(RxDataFrameQueue::NAME, false);
-    BaseModule::registerModule(ADSBDecoder::NAME, false);
-    BaseModule::registerModule(Flarm2024::NAME, false);
-    BaseModule::registerModule(Ogn1::NAME, false);
-    BaseModule::registerModule(ADSLAce::NAME, false);
-    BaseModule::registerModule(GDLoverUDP::NAME, false);
-    BaseModule::registerModule(GpsDecoder::NAME, false);
-    BaseModule::registerModule(UbloxM8N::NAME, true);
-    BaseModule::registerModule(L76B::NAME, true);
-    BaseModule::registerModule(StaticGPS::NAME, false);
-    BaseModule::registerModule(SerialADSB::NAME, true);
-    BaseModule::registerModule(Dump1090Client::NAME, false);
-    BaseModule::registerModule(AircraftTracker::NAME, false);
-    BaseModule::registerModule(DataPort::NAME, false);
-    BaseModule::registerModule(AirConnect::NAME, false);
-    BaseModule::registerModule(GatasConnect::NAME, false);
-    BaseModule::registerModule(GatasConnectUDP::NAME, false);
-    BaseModule::registerModule(Bluetooth::NAME, false);
-    BaseModule::registerModule(FanetAce::NAME, false);
-    BaseModule::registerModule(Idle::NAME, false);
-
-    for (auto a : BaseModule::registeredModules())
+static constexpr auto moduleTable = [] {
+    constexpr BaseModule::ModuleDefinition fixed[] = {
+        {AceSpi::NAMES[0], true},
+        {AceSpi::NAMES[1], true},
+        {Bmp280::NAME, true},
+        {Bmp580::NAME, true},
+        {Config::NAME, false},
+        {Gdl90Service::NAME, false},
+        {WifiService::NAME, false},
+        {Webserver::NAME, false},
+        {PicoRtc::NAME, false},
+        {RadioTunerTx::NAME, false},
+        {RadioTunerRx::NAME, false},
+        {RxDataFrameQueue::NAME, false},
+        {ADSBDecoder::NAME, false},
+        {Flarm2024::NAME, false},
+        {Ogn1::NAME, false},
+        {ADSLAce::NAME, false},
+        {GDLoverUDP::NAME, false},
+        {GpsDecoder::NAME, false},
+        {UbloxM8N::NAME, true},
+        {L76B::NAME, true},
+        {StaticGPS::NAME, false},
+        {SerialADSB::NAME, true},
+        {Dump1090Client::NAME, false},
+        {AircraftTracker::NAME, false},
+        {DataPort::NAME, false},
+        {AirConnect::NAME, false},
+        {GatasConnect::NAME, false},
+        {GatasConnectUDP::NAME, false},
+        {Bluetooth::NAME, false},
+        {FanetAce::NAME, false},
+        {Idle::NAME, false},
+    };
+    etl::array<BaseModule::ModuleDefinition, std::size(fixed) + 2 * GATAS_MAX_RADIOS> table{};
+    size_t index = 0;
+    for (const auto &entry : fixed)
     {
-        printf("Registered %s\n", a.first.cbegin());
+        table[index++] = entry;
     }
-}
+    for (size_t i = 0; i < GATAS_MAX_RADIOS; ++i)
+    {
+        table[index++] = {Sx1262::NAMES[i], true};
+        table[index++] = {Lr2021::NAMES[i], !Lr2021::SCHEDULER_ONLY};
+    }
+    // Keep the Monitor and postStart order independent of the startup sequence.
+    std::sort(table.begin(), table.end(), [](const auto &a, const auto &b) { return a.name < b.name; });
+    return table;
+}();
 
-GATAS::GlobalPoolConfiguration pool;
+static_assert(std::adjacent_find(moduleTable.begin(), moduleTable.end(),
+                                 [](const auto &a, const auto &b) { return a.name == b.name; }) == moduleTable.end(),
+              "Duplicate module name");
 
 namespace
 {
@@ -136,16 +150,17 @@ namespace
 void disabled(etl::string_view name, Configuration &config)
 {
     // clang-format off
-    if (name == Sx1262::NAMES[0]) {
-        Sx1262::enterDisabledState(0, config);
-    }
-    if (name == Sx1262::NAMES[1]) {
-        Sx1262::enterDisabledState(1, config);
+    for (uint8_t i = 0; i < GATAS_MAX_RADIOS; ++i)
+    {
+        if (name == Sx1262::NAMES[i]) { Sx1262::enterDisabledState(i, config); }
+        if (name == Lr2021::NAMES[i]) { Lr2021::enterDisabledState(i, config); }
     }
     // clang-format on
 }
 
-BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configuration &config)
+static int8_t ledStatusIndicatorPin = -1;
+
+BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configuration &config, uint8_t runtimeRadio)
 {
     // clang-format off
     if (name == Ogn1::NAME)
@@ -194,10 +209,14 @@ BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configurat
         return new RadioTunerTx(bus, config, ownshipState);
     if (name == RxDataFrameQueue::NAME)
         return new RxDataFrameQueue(bus, config);
-    if (name == Sx1262::NAMES[0])
-        return new Sx1262(bus, config, 0);
-    if (name == Sx1262::NAMES[1])
-        return new Sx1262(bus, config, 1);
+    for (uint8_t i = 0; i < GATAS_MAX_RADIOS; ++i)
+    {
+        if (name == Sx1262::NAMES[i] || name == Lr2021::NAMES[i])
+        {
+            if (name == Sx1262::NAMES[i]) { return new Sx1262(bus, config, i, runtimeRadio); }
+            return new Lr2021(bus, config, i, runtimeRadio);
+        }
+    }
     if (name == PicoRtc::NAME)
         return new PicoRtc(bus, config);
     if (name == Webserver::NAME)
@@ -205,26 +224,25 @@ BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configurat
     if (name == WifiService::NAME)
         return new WifiService(bus, config);
     if (name == Gdl90Service::NAME)
-    {
         return new Gdl90Service(bus, config, ownshipState);
-    }
     if (name == Bmp280::NAME)
-    {
         return new Bmp280(bus, config, ownshipState);
-    }
+    if (name == Bmp580::NAME)
+        return new Bmp580(bus, config, ownshipState);
     if (name == AceSpi::NAMES[0])
         return new AceSpi(bus, config, 0);
     if (name == AceSpi::NAMES[1])
         return new AceSpi(bus, config, 1);
     if (name == Idle::NAME)
-        return new Idle(bus, config);
+        return new Idle(bus, ledStatusIndicatorPin);
     // if (name == Config::NAME) return new Config(bus, FlashStore, DEFAULT_GATAS_CONFIG); // Uncomment if needed
     // clang-format on
 
     return nullptr; // Unknown name
 }
 
-constexpr size_t VOL_DATA_SIZE = 4096;
+constexpr size_t VOL_DATA_SIZE = GATAS::CONFIG_TEXT_CAPACITY;
+static_assert(DEFAULT_GATAS_CONFIG_SIZE <= VOL_DATA_SIZE);
 uint8_t __uninitialized_ram(store[VOL_DATA_SIZE]);
 static InMemoryStore volatileStore{VOL_DATA_SIZE, store};
 
@@ -251,23 +269,18 @@ static FlashStore permanentStore{PERMSTORE_NUM_SECTORS * FLASH_SECTOR_SIZE, FLAS
 // Used to store runtime information not stored in permanent store, counters, id's etc...
 static FlashStore binaryStore{BINSTORE_NUM_SECTORS * FLASH_SECTOR_SIZE, FLASH_SECTOR_SIZE * 4};
 
-static GATAS::ThreadSafeBus<24> bus;
+static GATAS::ThreadSafeBus<BaseModule::MAX_MODULES> bus;
 
 static Config config(bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG);
 volatile static bool loadIndicator = false;
-volatile static int8_t ledStatusIndicatorPin = -1;
 
 static bool hasHardwareConfiguration(const etl::string_view moduleName, const Configuration &config)
 {
-    if (moduleName.ends_with(etl::string_view("_0")))
-    {
-        return !config.pinMap(moduleName, moduleName.substr(0, moduleName.size() - 2)).empty();
-    }
-
-    return !config.pinMap(moduleName).empty();
+    const auto path = config.hardwarePath(moduleName);
+    return !path.empty() && config.hasSection(path);
 }
 
-static void load(const etl::string_view str, etl::imessage_bus &bus, Configuration &config, bool force = false)
+static bool load(const etl::string_view str, etl::imessage_bus &bus, Configuration &config, bool force = false, uint8_t runtimeRadio = 0)
 {
     if (ledStatusIndicatorPin > -1)
     {
@@ -282,36 +295,35 @@ static void load(const etl::string_view str, etl::imessage_bus &bus, Configurati
     } heapLogger;
 #endif
 
-    auto registeredModules = BaseModule::registeredModules();
-
     printf("\nLoading %s ... ", str.cbegin());
 
-    if (registeredModules[str].hwCheck && !hasHardwareConfiguration(str, config))
+    const auto index = BaseModule::moduleIndex(str);
+    if (index == moduleTable.size())
+    {
+        printf("-> not Found ");
+        return false;
+    }
+
+    if (moduleTable[index].hwCheck && !hasHardwareConfiguration(str, config))
     {
         BaseModule::setModuleStatus(str, GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED);
         printf("not configured for this device, skipping ");
-        return;
+        return false;
     }
 
     if (!(config.isModuleEnabled(str) || force))
     {
         printf("disabled ");
         disabled(str, config);
-        return;
+        return false;
     }
 
-    if (!registeredModules.contains(str))
-    {
-        printf("-> not Found ");
-        return;
-    }
-
-    auto *module = loadModule(str, bus, config);
+    auto *module = loadModule(str, bus, config, runtimeRadio);
 
     if (!module)
     {
         printf("-> out of memory ");
-        return;
+        return false;
     }
 
     printf("-> PostConstruct() ");
@@ -320,22 +332,19 @@ static void load(const etl::string_view str, etl::imessage_bus &bus, Configurati
     {
         printf("-> start() ");
         const auto startResult = module->startAndRegister(str);
-        if (startResult != GATAS::PostConstruct::OK)
+        if (startResult == GATAS::PostConstruct::OK)
         {
-            printf("-> start failed [%s] ", postConstructToString(startResult));
-            // TODO: Find out why deleting a module
-            // For some strange reason when deleting a module, I get a hard crash
-            // delete module;
+            return true;
         }
+        printf("-> start failed [%s] ", postConstructToString(startResult));
     }
     else
     {
         BaseModule::setModuleStatus(str, result);
-        printf("-> Unloading reason [%s] ", postConstructToString(result));
-        // TODO: Find out why deleting a module
-        // For some strange reason when deleting a module, I get a hard crash
-        // delete module;
+        printf("-> Deleting reason [%s] ", postConstructToString(result));
+        delete module;
     }
+    return false;
 }
 
 static void loadModules(void *arg)
@@ -344,8 +353,24 @@ static void loadModules(void *arg)
 
     CoreUtils::init();
     ownshipState.init(CoreUtils::sharedSpinLock());
-    config.postConstruct();
+    const auto configResult = config.postConstruct();
+    if (configResult != GATAS::PostConstruct::OK)
+    {
+        printf("Configuration initialization failed [%s]; stopping startup\n", postConstructToString(configResult));
+        BaseModule::setModuleStatus(Configuration::NAME, configResult);
+        vTaskDelete(nullptr);
+        return;
+    }
     config.start();
+
+    const int statusPin = config.hardwareValue(-1, "port5", "ledPin");
+    if (statusPin >= 0 && static_cast<uint>(statusPin) < NUM_BANK0_GPIOS)
+    {
+        ledStatusIndicatorPin = statusPin;
+        gpio_init(statusPin);
+        gpio_set_dir(statusPin, GPIO_OUT);
+        gpio_put(statusPin, 1);
+    }
 
     BaseModule::setModuleStatus(Configuration::NAME, &config);
 
@@ -379,17 +404,40 @@ static void loadModules(void *arg)
     load(GatasConnectUDP::NAME, bus, config);
 
     load(RxDataFrameQueue::NAME, bus, config, true);
-    for (uint8_t i = 0; i < GATAS_MAX_RADIOS; i++)
+    for (uint8_t i = 0; i < GATAS_MAX_RADIOS; ++i)
     {
-        load(Sx1262::NAMES[i], bus, config);
+        Sx1262::enterDisabledState(i, config);
+        Lr2021::enterDisabledState(i, config);
+    }
+    // Configuration suffixes identify physical modules, not runtime radio slots.
+    // Only successful loads consume a slot, including when mixing chip types.
+    uint8_t radioNo = 0;
+    for (uint8_t i = 0; i < GATAS_MAX_RADIOS; ++i)
+    {
+        for (const auto &name : {Sx1262::NAMES[i], Lr2021::NAMES[i]})
+        {
+            if (!config.isModuleEnabled(name))
+            {
+                continue;
+            }
+            if (radioNo >= GATAS_MAX_RADIOS)
+            {
+                BaseModule::setModuleStatus(name, GATAS::PostConstruct::CONFIG_ERROR);
+                printf("\nSkipping %s: maximum radio count reached ", name.cbegin());
+                continue;
+            }
+            if (load(name, bus, config, false, radioNo))
+            {
+                ++radioNo;
+            }
+        }
     }
 
     // Loaded after Sx1262 for now due to conflict at startup (SPI bus is not locked at that time)
     load(Bmp280::NAME, bus, config);
+    load(Bmp580::NAME, bus, config);
 
-    // Other for these two are currently important to ensure configuration on TX is set before RX
-    // see RadioTunerRx::enableDisableDatasources()
-    // Data sources
+    // Configure the TX tuner before the RX tuner.
     load(RadioTunerTx::NAME, bus, config);
     load(RadioTunerRx::NAME, bus, config);
     load(ADSBDecoder::NAME, bus, config);
@@ -410,9 +458,9 @@ static void loadModules(void *arg)
 
     // All successfully initialised modules have now completed start() and can
     // safely receive messages emitted by post-start lifecycle hooks.
-    for (const auto &registeredModule : BaseModule::registeredModules())
+    for (size_t i = 0; i < moduleTable.size(); ++i)
     {
-        const auto &moduleStatus = registeredModule.second;
+        const auto &moduleStatus = BaseModule::moduleStatus(i);
         if (moduleStatus.result == GATAS::PostConstruct::OK && moduleStatus.module != nullptr)
         {
             moduleStatus.module->postStart();
@@ -434,11 +482,14 @@ static void loadModules(void *arg)
         GATAS Device ID: %lX
         Clock: %dMhz Cores:%u
 
+
         )=",
         static_cast<uint32_t>(config.internalStore()->gatasId),
         (uint16_t)(clock_get_hz(clk_sys) / 1'000'000), (uint8_t)configNUMBER_OF_CORES);
-
+    if (ledStatusIndicatorPin >= 0)
+    {
         gpio_put(ledStatusIndicatorPin, 1);
+    }
 
     vTaskDelete(nullptr);
 }
@@ -629,22 +680,14 @@ void vDiagnosticsTask(void *pvParameters)
 
 void vLaunch(void)
 {
-    /*** Turn on LED ASAP to indicate that the device is on */
-    ledStatusIndicatorPin = config.valueByPath(26, "port5", "O0");
-    gpio_init(ledStatusIndicatorPin);
-    gpio_set_dir(ledStatusIndicatorPin, GPIO_OUT);
-    gpio_put(ledStatusIndicatorPin, 1); // Turn on LED to indicate booting
-    /*** Turn on LED ASAP to indicate that the device is on */
-
     // Bootstrap
     BaseModule::initBase();
-    registerModules();
-    //    BaseModule::setModuleStatus(Configuration::NAME, &config);
+    BaseModule::registerModules(moduleTable);
     BaseModule::setModuleStatus(Config::NAME, &config);
 
     // Load all the modules
     TaskHandle_t task;
-    if (xTaskCreate(loadModules, "LoadModulesTask", configMINIMAL_STACK_SIZE + 768, NULL, tskIDLE_PRIORITY, &task) != pdPASS)
+    if (xTaskCreate(loadModules, "LoadModulesTask", configMINIMAL_STACK_SIZE + 1280, NULL, tskIDLE_PRIORITY, &task) != pdPASS)
     {
         panic("Failed to create module loader task");
     }
@@ -699,13 +742,6 @@ int main()
 
 #if GATAS_DEBUG == 1
     etl::error_handler::set_callback<etlcpp_receive_error>();
-#endif
-
-    const char *rtos_name;
-#if (configNUMBER_OF_CORES > 1)
-    rtos_name = "GaTas FreeRTOS SMP";
-#else
-    rtos_name = "GaTas FreeRTOS";
 #endif
 
 #if (configNUMBER_OF_CORES > 1)

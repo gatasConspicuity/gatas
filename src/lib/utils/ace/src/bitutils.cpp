@@ -1,9 +1,9 @@
 #include "../bitutils.hpp"
 
 
-int Count1s(const uint8_t *Byte, int Bytes)
+std::size_t Count1s(const uint8_t *Byte, std::size_t Bytes)
 {
-    int Count=0;
+    std::size_t Count=0;
     for( ; Bytes>0; Bytes--)
     {
         Count += __builtin_popcount(*Byte++);

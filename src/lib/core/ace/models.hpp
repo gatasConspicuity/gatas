@@ -40,31 +40,6 @@ namespace GATAS
         SPINLOCK_ERROR = 14,          // No spinlock available
     };
 
-    enum class PinType : uint8_t
-    {
-        UNKNOWN,
-        SPI,
-        CLK,
-        MOSI,
-        MISO,
-        RST,
-        TX,
-        RX,
-        BUSY,
-        CS,
-        O0,
-        I0,
-        DIO1,
-        P0,
-        P1,
-        P2,
-        AD0,
-        DEV
-    };
-
-    // PinType alias to uint8_t
-    PinType stringToPinType(const char *str);
-
     // Assigments follows closly GDL90 specification
     struct AircraftCategory
     {
@@ -199,63 +174,96 @@ namespace GATAS
     // Maps a string into a AddressType
     GATAS::AddressType stringToAddressType(const char *str);
 
-    /**
-     * Datasource is the internal service that provided and knows how to handle the data
-     */
-    enum class DataSource : uint8_t
+    // The local path by which a traffic position entered OpenAce.
+    enum class TrafficIngress : uint8_t
     {
-        FLARM = 0,
-        _TRANSPROTOCOLSSTART = 0,
-        ADSLM = 1,
-        ADSLO_HDR = 2,
-        FANET = 3,
-        OGN = 4,
-        _RADIO = 5,          // ANything beflore Radio can only be received over hardware
-        _TRANSPROTOCOLS = 5, // Indicate maximum RADIO that can be received over low power (868MHZ etc..) used to limit array sizes
-        ADSB = 5,
-        MLAT = 6,
-        ADSLFLARM = 253, // Combination of ADSL/FLARM, not an acutal protocol but needed for RX of multiple protocols
-        ADSLOGN = 254,   // Combination of ADSL/OGN, not an acutal protocol but needed for RX of multiple protocols
-        NONE = 255       // Note: Never use this! Unly used for stringToEnum(..)
+        Unknown,
+        Transceiver,
+        Connect, // GATAS Connect COBS over BLE or UDP
+        Dump1090,
+        RadioRelay // A local radio received another station's report about the aircraft
     };
 
-    // Get a string representation of a datasource
-    const char *dataSourceIntToString(uint8_t ds);
-    const char *toString(DataSource ds);
-    const char *toShortString(DataSource ds);
-    DataSource stringToDataSource(const char *str);
+    // Conspicuity protocol or variant, independent of payload type and ingress.
+    // Legacy COBS codes are translated in BinaryMessages.
+    enum class ConspicuityProtocol : uint8_t
+    {
+        NONE,
+        FLARM,
+        ADSL_M_BAND,
+        ADSL_O_BAND_HDR,
+        FANET,
+        OGN,
+        ADSB,
+        MLAT // Legacy COBS classification for multilateration-derived positions.
+    };
 
-    struct DataSourceMode
+    inline constexpr etl::array RADIO_PROTOCOLS{
+        ConspicuityProtocol::FLARM,
+        ConspicuityProtocol::ADSL_M_BAND,
+        ConspicuityProtocol::ADSL_O_BAND_HDR,
+        ConspicuityProtocol::FANET,
+        ConspicuityProtocol::OGN,
+        ConspicuityProtocol::ADSB};
+
+    // The array size is the invalid index for non-radio protocols.
+    constexpr size_t radioProtocolIndex(ConspicuityProtocol protocol)
+    {
+        for (size_t i = 0; i < RADIO_PROTOCOLS.size(); ++i)
+        {
+            if (RADIO_PROTOCOLS[i] == protocol)
+            {
+                return i;
+            }
+        }
+        return RADIO_PROTOCOLS.size();
+    }
+
+    // Preserve the protocols that qualify for the existing tracker priority and server request policies.
+    constexpr bool qualifiesForRadioTrafficPriority(TrafficIngress ingress, ConspicuityProtocol protocol)
+    {
+        return (ingress == TrafficIngress::Transceiver || ingress == TrafficIngress::RadioRelay) &&
+               protocol != ConspicuityProtocol::ADSB &&
+               radioProtocolIndex(protocol) < RADIO_PROTOCOLS.size();
+    }
+
+    const char *toString(ConspicuityProtocol ds);
+    const char *toShortString(ConspicuityProtocol ds);
+    ConspicuityProtocol stringToConspicuityProtocol(const char *str);
+
+    struct ProtocolMode
     {
         enum enum_type : uint8_t
         {
+            OFF = 0,
             RX = 1,
             TX = 2,
             RX_TX = 3
         };
 
-        ETL_DECLARE_ENUM_TYPE(DataSourceMode, uint8_t)
+        ETL_DECLARE_ENUM_TYPE(ProtocolMode, uint8_t)
+        ETL_ENUM_TYPE(OFF, "OFF")
         ETL_ENUM_TYPE(RX, "RX")
         ETL_ENUM_TYPE(TX, "TX")
         ETL_ENUM_TYPE(RX_TX, "RX_TX")
         ETL_END_ENUM_TYPE
     };
 
-    DataSourceMode stringToDataSourceMode(const char *str);
+    ProtocolMode stringToProtocolMode(const char *str);
 
-    struct DataSourceConfig
+    struct ProtocolConfig
     {
-        DataSource dataSource;
-        DataSourceMode mode;
+        ConspicuityProtocol protocol;
+        ProtocolMode mode;
 
         bool isRx() const
         {
-            return (mode == DataSourceMode::RX || mode == DataSourceMode::RX_TX);
+            return (mode == ProtocolMode::RX || mode == ProtocolMode::RX_TX);
         }
 
         bool isTx() const
         {
-            return (mode == DataSourceMode::TX || mode == DataSourceMode::RX_TX);
+            return (mode == ProtocolMode::TX || mode == ProtocolMode::RX_TX);
         }
     };
 
@@ -278,8 +286,9 @@ namespace GATAS
         struct GaTasConfiguration
         {
             Conspicuity conspicuity;
-            etl::vector<GATAS::DataSourceConfig, static_cast<uint8_t>(GATAS::DataSource::_TRANSPROTOCOLS)> protocols;
+            etl::vector<GATAS::ProtocolConfig, RADIO_PROTOCOLS.size()> protocols;
             etl::vector<uint32_t, GATAS::MAX_AIRCRAFT_CONFIG> allIcaoAddresses; // List of all configured hex codes of all aircraft
+            bool privacy = false;
         };
 
         /**
@@ -329,12 +338,14 @@ namespace GATAS
             NC = 0,
             AP = 1,
             CLIENT = 2,
+            NAP = 3
         };
 
         ETL_DECLARE_ENUM_TYPE(WifiMode, uint8_t)
         ETL_ENUM_TYPE(NC, "No Connection")
         ETL_ENUM_TYPE(AP, "Access Point Mode")
         ETL_ENUM_TYPE(CLIENT, "Client Mode")
+        ETL_ENUM_TYPE(NAP, "Not Applicable")
         ETL_END_ENUM_TYPE
     };
 
@@ -349,19 +360,19 @@ namespace GATAS
     struct OwnshipPositionInfo
     {
         uint32_t timestamp; // Timestamp when the position was received
+        int32_t ellipseHeight; // Height above the Ellipsoid (WGS84) in meters. For aircraft where altitude is based from BARO, this is an estimate
+        int32_t baroAlt = INVALID_BARO_ALTITUDE; // Pressure altitude in meters, when available
         float lat;
         float lon;
-        int32_t ellipseHeight;                   // Height above the Ellipsoid (WGS84) in meters. For aircraft where altitude is based from BARO, this is an estimate
-        float verticalSpeed;                     // in m/s
-        float groundSpeed;                       // in m/s
-        float track;                             // 0..359
-        float hTurnRate;                         // deg/s Turn rate in the horizontal plane
+        float verticalSpeed; // in m/s
+        float groundSpeed; // in m/s
+        float track; // 0..359
+        float hTurnRate; // deg/s Turn rate in the horizontal plane
                                                  //        float velocityNorth;             // North velocity in m/s
                                                  //        float velocityEast;              // East velocity in m/s
         int16_t geoidSeparation;                 // The distance from the surface of an ellipsoid to the surface of the geoid.
         bool airborne;                           // Is the aircraft airborne, can this be taken from GS? It can be rare under normal situations that GS is low, even though we are flying (large headwind??)
         Config::Conspicuity conspicuity;         // Configuration for this aircraft, used to send out the correct data
-        int32_t baroAlt = INVALID_BARO_ALTITUDE; // Pressure altitude in meters, when available
         int32_t heightMsl() const
         {
             return ellipseHeight - geoidSeparation;
@@ -380,45 +391,43 @@ namespace GATAS
     struct AircraftPositionInfo
     {
         uint32_t timestamp;
-        GATAS::CallSign callSign;
-        int16_t squawk;
-
         AircraftAddress address;
-        AddressType addressType;
-        DataSource dataSource;
-        AircraftCategory aircraftType;
-        bool stealth;  // Privacy/Stealth option
-        bool noTrack;  // this aircraft does not want to be tracked
-        bool airborne; // Is the aircraft airborne
+        int32_t ellipseHeight; // Altitude above the GeoId (MSL) in meters. For aircraft where altitude is based from BARO, this is an estimate
+        uint32_t distanceFromOwn; // Distance to ownship in meters,
+        int32_t pressureAlt = INVALID_BARO_ALTITUDE; // Pressure altitude in meters, when available
         float lat;
         float lon;
-        int32_t ellipseHeight; // Altitude above the GeoId (MSL) in meters. For aircraft where altitude is based from BARO, this is an estimate
-        float verticalSpeed;   // in m/s
-        float groundSpeed;     // in m/s
-        int16_t track;         // 0..359
-        float hTurnRate;       // deg/s horizontal turn rate; 0 means straight flight, not unknown
-
-        // These can be used by received to understand where the target is relative to ownship
-        uint32_t distanceFromOwn; // Distance to ownship in meters,
-        //        int16_t bearingFromOwn;   // Bearing to ownship in degrees, currently only used in AntennaRadiationPattern?
-        int32_t pressureAlt = INVALID_BARO_ALTITUDE; // Pressure altitude in meters, when available
+        float verticalSpeed; // in m/s
+        float groundSpeed; // in m/s
+        float hTurnRate; // deg/s horizontal turn rate; 0 means straight flight, not unknown
+        GATAS::CallSign callSign;
+        int16_t squawk;
+        int16_t track; // 0..359
+        AddressType addressType;
+        TrafficIngress ingress = TrafficIngress::Unknown;
+        ConspicuityProtocol protocol;
+        AircraftCategory aircraftType;
+        bool stealth : 1; // Privacy/Stealth option
+        bool noTrack : 1; // This aircraft does not want to be tracked
+        bool airborne : 1;
+        int16_t adsbPressureOffset = INT16_MAX; // Pressure altitude minus WGS84 height, in metres, from local ADS-B.
 
         CoreUtils::distanceRelNorthRelEastInt relativeFromOwn(float ownshipLat, float ownshipLon) const;
-//        CoreUtils::distanceRelNorthRelEastInt relativeFromOwn(const OwnshipMinimalPositionInfo &ownship) const;
+        //        CoreUtils::distanceRelNorthRelEastInt relativeFromOwn(const OwnshipMinimalPositionInfo &ownship) const;
         CoreUtils::distanceRelNorthRelEastInt relativeFromOwn(const OwnshipPositionInfo &ownship) const;
         int32_t relNorthFromOwn(float ownshipLat, float ownshipLon) const;
-//        int32_t relNorthFromOwn(const OwnshipMinimalPositionInfo &ownship) const;
+        //        int32_t relNorthFromOwn(const OwnshipMinimalPositionInfo &ownship) const;
         int32_t relNorthFromOwn(const OwnshipPositionInfo &ownship) const;
         int32_t relEastFromOwn(float ownshipLat, float ownshipLon) const;
-//        int32_t relEastFromOwn(const OwnshipMinimalPositionInfo &ownship) const;
+        //        int32_t relEastFromOwn(const OwnshipMinimalPositionInfo &ownship) const;
         int32_t relEastFromOwn(const OwnshipPositionInfo &ownship) const;
 
-        AircraftPositionInfo(uint32_t timestamp_, GATAS::CallSign callSign_, AircraftAddress address_, AddressType addressType_, DataSource dataSource_, AircraftCategory aircraftType_, bool stealth_, bool noTrack_, bool airborne_, float lat_, float lon_, int32_t ellipseHeight_, float verticalSpeed_, float groundSpeed_, int16_t track_, float hTurnRate_, uint32_t distanceFromOwn_, int16_t squawk_ = -1, int32_t pressureAlt_ = INVALID_BARO_ALTITUDE /*, int16_t bearingFromOwn_*/)
-            : timestamp(timestamp_), callSign(callSign_), squawk(squawk_), address(address_), addressType(addressType_), dataSource(dataSource_), aircraftType(aircraftType_), stealth(stealth_), noTrack(noTrack_), airborne(airborne_), lat(lat_), lon(lon_), ellipseHeight(ellipseHeight_), verticalSpeed(verticalSpeed_), groundSpeed(groundSpeed_), track(track_), hTurnRate(hTurnRate_), distanceFromOwn(distanceFromOwn_), pressureAlt(pressureAlt_) // , bearingFromOwn(bearingFromOwn_)
+        AircraftPositionInfo(uint32_t timestamp_, GATAS::CallSign callSign_, AircraftAddress address_, AddressType addressType_, TrafficIngress ingress_, ConspicuityProtocol protocol_, AircraftCategory aircraftType_, bool stealth_, bool noTrack_, bool airborne_, float lat_, float lon_, int32_t ellipseHeight_, float verticalSpeed_, float groundSpeed_, int16_t track_, float hTurnRate_, uint32_t distanceFromOwn_, int16_t squawk_ = -1, int32_t pressureAlt_ = INVALID_BARO_ALTITUDE /*, int16_t bearingFromOwn_*/)
+            : timestamp(timestamp_), address(address_), ellipseHeight(ellipseHeight_), distanceFromOwn(distanceFromOwn_), pressureAlt(pressureAlt_), lat(lat_), lon(lon_), verticalSpeed(verticalSpeed_), groundSpeed(groundSpeed_), hTurnRate(hTurnRate_), callSign(callSign_), squawk(squawk_), track(track_), addressType(addressType_), ingress(ingress_), protocol(protocol_), aircraftType(aircraftType_), stealth(stealth_), noTrack(noTrack_), airborne(airborne_)
         {
         }
         // Default constructor
-        AircraftPositionInfo() : timestamp(0), callSign(""), squawk(-1), address(0), addressType(AddressType::RANDOM), dataSource(DataSource::NONE), aircraftType(AircraftCategory::UNKNOWN), stealth(false), noTrack(false), airborne(false), lat(0), lon(0), ellipseHeight(0), verticalSpeed(0), groundSpeed(0), track(0), hTurnRate(0), distanceFromOwn(UINT32_MAX) // , bearingFromOwn(INT16_MIN)
+        AircraftPositionInfo() : timestamp(0), address(0), ellipseHeight(0), distanceFromOwn(UINT32_MAX), lat(0), lon(0), verticalSpeed(0), groundSpeed(0), hTurnRate(0), callSign(""), squawk(-1), track(0), addressType(AddressType::RANDOM), protocol(ConspicuityProtocol::NONE), aircraftType(AircraftCategory::UNKNOWN), stealth(false), noTrack(false), airborne(false) // , bearingFromOwn(INT16_MIN)
         {
         }
 
@@ -427,7 +436,7 @@ namespace GATAS
             address = address_;
         }
 
-        bool isPressureAltitudeValid() const 
+        bool isPressureAltitudeValid() const
         {
             return pressureAlt != INVALID_BARO_ALTITUDE;
         }
@@ -438,9 +447,24 @@ namespace GATAS
         NONE = 0,
         GFSK,
         LORA,
+        OOK,
     };
 
     const char *modulationToString(GATAS::Modulation mode);
+
+    // Internal flags for complete band and modulation pairs.
+    enum class RadioCapability : uint8_t
+    {
+        Gfsk868 = 1,
+        Lora868 = 2,
+        Gfsk915 = 4,
+        Ook1090 = 8,
+    };
+
+    constexpr uint8_t LEGACY_RADIO_CAPABILITIES =
+        static_cast<uint8_t>(RadioCapability::Gfsk868) |
+        static_cast<uint8_t>(RadioCapability::Lora868) |
+        static_cast<uint8_t>(RadioCapability::Gfsk915);
 
     struct RfConfig
     {
@@ -452,55 +476,84 @@ namespace GATAS
         uint32_t chipRate;
         uint16_t freqDiv;
         uint8_t gaussBt;
+        RadioCapability capability;
+    };
+
+    enum class CombinedRadioRx : uint8_t
+    {
+        None,
+        AdslFlarm,
+        AdslOgn
     };
 
     struct LinkLayerConfig
     {
-        uint8_t pcId;                    // Internally used to opnise tranceiver state
-        GATAS::DataSource __dataSource;  // Data source
+        uint8_t pcId; // Internally used to opnise tranceiver state
+        GATAS::ConspicuityProtocol configuredProtocol;
         bool manchester;                 // True when data is manchester encoded
-        uint8_t packetLength;            // Total packet length including CRC, but when left to zero. THe protocol send the packet length
+        uint8_t packetLength;            // Bytes including CRC before Manchester encoding, zero for variable length
         uint8_t txPreambleLength;        // Preamble length in bits during transmission
-        uint8_t syncLength;              // Length of the sync word in bytes
-        uint8_t syncSkipInRxLength;      // When setting the receiver, skip n bytes from the sync
+        uint8_t syncLength;              // Length of the sync word in bits
+        uint8_t syncSkipInRxLength;      // Sync bits to skip on RX
         etl::array<uint8_t, 8> syncWord; // Sync word for RX/TX depending on the mode we only take portion or full sync
+        CombinedRadioRx combinedRx = CombinedRadioRx::None;
+        bool invertManchesterDecodedBits = false; // Invert decoded bits for OOK Mode S chip polarity
 
-        constexpr GATAS::DataSource dataSource() const
+        uint8_t rxLengthMultiple; // Required alignment of the received payload in bytes
+        uint16_t ookPreamble;     // 16 raw chips for the OOK preamble detector
+        bool ookDf17Detector = false; // Detector consumes the preamble tail and first four DF17 bits
+
+        constexpr uint16_t encodedPacketLength() const
         {
-            return __dataSource;
+            return packetLength * (manchester ? 2 : 1);
+        }
+
+        constexpr bool validRxLength(uint16_t length) const
+        {
+            return length >= 4 && (!manchester || length % 2 == 0) &&
+                   rxLengthMultiple != 0 && length % rxLengthMultiple == 0;
+        }
+
+        constexpr GATAS::ConspicuityProtocol protocol() const
+        {
+            return configuredProtocol;
+        }
+
+        constexpr bool isIdle() const
+        {
+            return configuredProtocol == ConspicuityProtocol::NONE && combinedRx == CombinedRadioRx::None;
         }
 
         /**
-         * Use this during Tx context of matching datasources
+         * Match the protocol scheduled for transmission.
          */
-        constexpr bool isTxDataSource(GATAS::DataSource ds) const
+        constexpr bool isTxProtocol(GATAS::ConspicuityProtocol requested) const
         {
-            return __dataSource == ds;
+            return combinedRx == CombinedRadioRx::None && configuredProtocol == requested;
         }
 
         /**
-         * USe this during Rx context of matching datasources
-         * 23 Jan 2026 : This was added because now RX Datasource can be combined ADSL/FLARM or ADSL/OGN
+         * A combined receive profile can listen for two protocols.
          */
-        constexpr bool isRxDataSource(GATAS::DataSource ds) const
+        constexpr bool isRxProtocol(GATAS::ConspicuityProtocol requested) const
         {
-            switch (__dataSource)
+            switch (combinedRx)
             {
-            case GATAS::DataSource::ADSLFLARM:
-                return ds == GATAS::DataSource::FLARM || ds == GATAS::DataSource::ADSLM;
+            case CombinedRadioRx::AdslFlarm:
+                return requested == ConspicuityProtocol::FLARM || requested == ConspicuityProtocol::ADSL_M_BAND;
 
-            case GATAS::DataSource::ADSLOGN:
-                return ds == GATAS::DataSource::OGN || ds == GATAS::DataSource::ADSLM;
+            case CombinedRadioRx::AdslOgn:
+                return requested == ConspicuityProtocol::OGN || requested == ConspicuityProtocol::ADSL_M_BAND;
 
             default:
-                return __dataSource == ds;
+                return configuredProtocol == requested;
             }
         }
     };
 
     struct RadioParameters
     {
-        static constexpr GATAS::RfConfig DEFAULT{GATAS::Modulation::GFSK, 868'200'000, 200'000, 14, 234300, 100000, 50000, 5}; // 868.2 / 868.4
+        static constexpr GATAS::RfConfig DEFAULT{GATAS::Modulation::GFSK, 868'200'000, 200'000, 14, 234300, 100000, 50000, 5, RadioCapability::Gfsk868}; // 868.2 / 868.4
 
         const GATAS::LinkLayerConfig *config = nullptr;
         const GATAS::RfConfig *frequency = &DEFAULT;
@@ -606,12 +659,17 @@ namespace GATAS
     };
 
     // COBS ownship-pressure source values, matching the server.
+    // AGENT: modify this to a elt enum, it has string versions available for printing
     enum class PressureSource : uint8_t
     {
         Unavailable = 0,
         Calculated = 1,
-        PressureSensor = 2,
-        PRESSURE_SOURCE_NO_ITEMS = 3
+        SensorExternal = 2, // Wire value 2. Phone provided ambient pressure.
+        ADSBOwnship = 3,
+        ADSBDerived = 4, // Local altitude offset; never an ambient-pressure wire source
+        SensorInternal = 5, // Local BMP sensor, never serialized as a wire source.
+        CalculatedInternal = 6, // Reserved for a locally calculated pressure source.
+        CalculatedExternal = Calculated // Wire value 1. Server provided pressure.
     };
 
     struct BarometricPressure

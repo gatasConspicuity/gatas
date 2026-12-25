@@ -1,7 +1,7 @@
 #pragma once
 
 #include "hardware/pio.h"
-#include "stdint.h"
+#include <cstdint>
 
 // Find a free pio and state machine and load the program into it.
 // On failure, returns false with null PIO, state machine -1, and offset 0.

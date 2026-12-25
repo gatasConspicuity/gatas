@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "ace/constants.hpp"
 #include "ace/basemodule.hpp"
@@ -25,7 +25,7 @@
  */
 class RadioTunerRx : public BaseModule, public etl::message_router<RadioTunerRx, GATAS::OwnshipPositionMsg, GATAS::IngressAircraftPositionMsg, GATAS::ConfigUpdatedMsg>
 {
-    using SlotReceive = etl::array<uint16_t, static_cast<uint8_t>(GATAS::DataSource::_TRANSPROTOCOLS)>;
+    using SlotReceive = etl::array<uint16_t, GATAS::RADIO_PROTOCOLS.size()>;
     using AvailableTimingsSpan = etl::span<const CountryRegulations::ProtocolRxTimeSlot *>;
 
 public:
@@ -35,8 +35,8 @@ public:
     // Max pre-expanded RxTiming entries per radio.
     // Increased to leave room for traffic-biased duplicate listening windows.
     static constexpr uint8_t MAX_RX_TIMINGS = 64;
-    static constexpr uint8_t RE_EVALUATE_DATASOURCES_SEC = 10;
-    static constexpr uint32_t RE_EVALUATE_DATASOURCES_USEC = RE_EVALUATE_DATASOURCES_SEC * 1000 * 1000;
+    static constexpr uint8_t RE_EVALUATE_protocol_SEC = 10;
+    static constexpr uint32_t RE_EVALUATE_protocol_USEC = RE_EVALUATE_protocol_SEC * 1000 * 1000;
 
     // A single, non-wrapping listening window for one radio.
     // relStart/relEnd are expressed within the 0..1000 ms window of the second
@@ -67,14 +67,17 @@ private:
 
         RadioTunerRx *controller;
         uint8_t radioNo;
+        const Radio &radio;
 
         //
         TimeSlotVector protocolTimings = {};
         size_t currentProtocolIdx = std::numeric_limits<size_t>::max();
+        bool idlePending = false;
         uint32_t maxTimeMs;
 
         // Constructor
-        RadioProtocolCtx(RadioTunerRx *controller_, uint8_t radioNo_) : controller(controller_), radioNo(radioNo_), protocolTimings()
+        RadioProtocolCtx(RadioTunerRx *controller_, const Radio &device)
+            : controller(controller_), radioNo(device.radio()), radio(device), protocolTimings()
         {
             clear();
         }
@@ -82,6 +85,23 @@ private:
         // Ensure we never copy
         RadioProtocolCtx(const RadioProtocolCtx &) = delete;
         RadioProtocolCtx &operator=(RadioProtocolCtx const &) = delete;
+
+        // Advance the schedule even when the receiver can stay on the same slot.
+        bool selectSlot(size_t index)
+        {
+            const auto previous = currentProtocolIdx;
+            currentProtocolIdx = index;
+            const auto &next = protocolTimings[index];
+            if (previous == index || !next.protocolTimeConfig)
+            {
+                return false;
+            }
+            // Other protocols can hop frequency even with the same channel selector.
+            return previous >= protocolTimings.size() ||
+                   next.protocolTimeConfig->radioConfig.protocol() != GATAS::ConspicuityProtocol::ADSB ||
+                   protocolTimings[previous].protocolTimeConfig != next.protocolTimeConfig ||
+                   protocolTimings[previous].channel != next.channel;
+        }
 
         void clear()
         {
@@ -96,7 +116,7 @@ private:
             for (auto it = protocolTimings.begin(); it != protocolTimings.end(); ++it)
             {
                 const auto &ts = *it;
-                const char *dsName = (ts.protocolTimeConfig != nullptr) ? GATAS::toString(ts.protocolTimeConfig->radioConfig.dataSource()) : "NOOP";
+                const char *dsName = (ts.protocolTimeConfig != nullptr) ? GATAS::toString(ts.protocolTimeConfig->radioConfig.protocol()) : "NOOP";
                 stream << "{\"ds\":\"" << dsName << "\",\"s\":" << ts.start() << ",\"e\":" << ts.end() << ",\"ch\":" << static_cast<uint8_t>(ts.channel) << "}";
                 if (etl::next(it) != protocolTimings.end())
                 {
@@ -108,13 +128,13 @@ private:
         }
     };
 
-    // Keep track if there is any traffic on the datasources
+    // Keep track if there is any traffic on the protocols
     SlotReceive slotReceive = {};
 
     // Keep track of one task per each radio
     etl::vector<RadioProtocolCtx, GATAS_MAX_RADIOS> radioCtxList = {};
-    // All datasources that needs to be received
-    etl::vector<GATAS::DataSourceConfig, static_cast<uint8_t>(GATAS::DataSource::_TRANSPROTOCOLS)> configuredDatasources = {};
+    // All protocols that needs to be received
+    etl::vector<GATAS::ProtocolConfig, GATAS::RADIO_PROTOCOLS.size()> configuredProtocols = {};
 
     enum TaskState : uint32_t
     {
@@ -137,7 +157,7 @@ private:
     // ******************** Message bus receive handlers ********************
     // Handle receiving of zone information
     void on_receive(const GATAS::OwnshipPositionMsg &msg);
-    // handle receiving of datasources
+    // handle receiving of protocols
     void on_receive(const GATAS::IngressAircraftPositionMsg &msg);
     // Handle configuration changes to protocols
     void on_receive(const GATAS::ConfigUpdatedMsg &msg);
@@ -149,9 +169,10 @@ public:
     RadioTunerRx(etl::imessage_bus &bus, const Configuration &config, const GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME),
                                                                         currentZone(CountryRegulations::Zone::ZONE0), ownshipState(ownshipState_)
     {
-        configuredDatasources = config.gaTasConfig().protocols;
+        configuredProtocols = config.gaTasConfig().protocols;
         currentZone.set(CountryRegulations::Zone::ZONE0);
     }
+
     virtual ~RadioTunerRx() = default;
 
     virtual GATAS::PostConstruct postConstruct() override;
@@ -160,26 +181,23 @@ public:
 
 private:
     /**
-     * @brief Assign the datasources to each radio. Should only be called after startup or when zone/config changes.
+     * @brief Assign the protocols to each radio. Should only be called after startup or when zone/config changes.
      */
-    void assignDataSourcesFromTask();
-    void assignDataSourcesWithTrafficBias();
-    void assignDataSourcesImpl(etl::span<const uint8_t> receiveBoost);
+    void assignProtocolsFromTask();
+    void assignProtocolsWithTrafficBias();
+    void assignProtocolsImpl(etl::span<const uint8_t> receiveBoost);
     void spreadSecondIndex(RadioProtocolCtx &ctx);
-    bool belongsToRadio(size_t timingIndex, size_t radioIndex, size_t radioCount)
-    {
-        return (timingIndex % radioCount) == radioIndex;
-    }
-
     bool appendProtocolTimings(RadioProtocolCtx &ctx, const CountryRegulations::ProtocolRxTimeSlot *timing, uint16_t &secondIndex);
 
     /**
      * Return true if for this protocol data was received;
      */
-    uint8_t hasReceived(GATAS::DataSource ds);
+    uint8_t hasReceived(size_t index);
     void clearTrafficStats();
 
-    static bool fillNoop(RxTiming &entry, uint16_t midMs, etl::span<const CountryRegulations::ProtocolRxTimeSlot *> timings, size_t radioCount, size_t radioIdx, bool sameRadio);
+    static bool fillNoop(RxTiming &entry, uint16_t midMs,
+                         etl::span<const CountryRegulations::ProtocolRxTimeSlot *> timings,
+                         etl::span<const uint8_t> owners, const RadioProtocolCtx &ctx, bool sameRadio);
     bool blockTasks();
     void releaseTasks();
 };

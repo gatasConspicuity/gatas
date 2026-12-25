@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../gdloverudp.hpp"
 
@@ -37,12 +37,21 @@ void GDLoverUDP::getConfigurationNoMutex(const Configuration &config)
             path.clear();
             etl::string_stream stream(path);
             stream << etl::make_string("defaultPorts/") << i;
-            int32_t p = config.valueByPath(GDL90OVERUDP_DEFAULT_PORT, NAME, path);
-            newPorts.insert(p);
+            const int32_t port = config.valueByPath(0, NAME, path);
+            if (port > 0 && port <= UINT16_MAX)
+            {
+                newPorts.insert(static_cast<uint16_t>(port));
+            }
         }
     }
 
-    for (char i = 0; i < GATAS_GDL90OVERUDP_MAX_CUSTOM_CLIENTS; i++)
+    // At least have one default port of 4000
+    if (newPorts.empty() && config.strValueByPath("", NAME, "defaultPorts").empty())
+    {
+        newPorts.insert(GDL90OVERUDP_DEFAULT_PORT);
+    }
+
+    for (uint8_t i = 0; i < GATAS_GDL90OVERUDP_MAX_CUSTOM_CLIENTS; i++)
     {
         path.clear();
         etl::string_stream stream(path);
@@ -243,7 +252,7 @@ void GDLoverUDP::on_receive(const GATAS::AccessPointClientsMsg &msg)
 
 void GDLoverUDP::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
-    if (msg.moduleName == GDLoverUDP::NAME)
+    if (msg.appliesTo(GDLoverUDP::NAME))
     {
         getConfiguration(msg.config);
     }

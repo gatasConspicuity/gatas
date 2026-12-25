@@ -4,7 +4,7 @@
 
 #define private public
 
-#include <stdio.h>
+#include <cstdio>
 
 #include "moreutils.hpp"
 

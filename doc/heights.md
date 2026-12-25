@@ -1,105 +1,56 @@
-# Understanding Geodetic Heights: Notes and Clarifications
+# Heights and altitude references
 
-[<img src="img/Discord-Logo-Blurple.png" height="25px">](https://discord.gg/xfRNnhMY)
+GATAS tracks aircraft positions using height above the WGS-84 ellipsoid. Protocols and connected
+applications may use different references, including mean sea level (MSL) and pressure altitude.
+These values are related, but they are not interchangeable.
 
-Heights and reference systems in geodesy and aviation can be confusing. Here is a summary of what
-I’ve learned so far.
+## Height references
 
-> GATAS USes HAE Internally for it's processing and uses the correct alttiude for each protocol by internal calculations to make predictions easer.
+- **Ellipsoid height (HAE)** is height above the WGS-84 reference ellipsoid. GATAS uses this value
+  internally for positions and relative-height calculations.
+- **MSL height** is height above the geoid, an approximation of mean sea level. GATAS calculates it
+  from ellipsoid height and geoid separation:
 
----
+  `MSL height = ellipsoid height − geoid separation`
 
-## Reference Models
+- **Pressure altitude** is altitude calculated from atmospheric pressure using the standard
+  sea-level pressure of 1013.25 hPa. It does not use local QNH.
 
-- **WGS84**: The World Geodetic System 1984 is a global ellipsoidal model of the Earth. It
-  approximates sea level but does not account for local gravity variations. Commonly used by GPS.  
-  [Wikipedia – WGS84](https://en.wikipedia.org/wiki/World_Geodetic_System)
+An NMEA GGA sentence reports MSL height in field 9 and geoid separation in field 11. The ellipsoid
+height is their sum:
 
-- **EGM96 / EGM2008**: Earth Gravitational Models that define the geoid—an equipotential surface
-  representing mean sea level—used to approximate "true" elevations.  
-  [Wikipedia – EGM](https://en.wikipedia.org/wiki/Earth_Gravitational_Model)
+`ellipsoid height = MSL height + geoid separation`
 
-- **Geoid Height (Geoid Undulation)**: The offset between the geoid (e.g., EGM96) and the
-  ellipsoid (e.g., WGS84). This is a locally varying value.
+## Pressure altitude in GATAS
 
-- **Orthometric Height**: Height above the geoid (i.e., mean sea level). This is what we typically
-  refer to as “elevation”.  
-  [Wikipedia – Orthometric Height](https://en.wikipedia.org/wiki/Orthometric_height)
+GATAS can calculate ownship pressure altitude from a BMP280 or BMP580 sensor, or receive pressure
+data from GATAS Connect. It can also estimate a pressure reference from nearby ADS-B aircraft
+received directly by the radio when their reports include both GNSS and pressure altitude. An
+onboard sensor reading takes priority while it remains valid. Pressure altitude is available only
+while the GPS position is recent enough to match the reading to the aircraft's current location.
 
-- **Geoid Separation**: Another term for geoid height. It is the distance between the WGS84
-  ellipsoid and the local geoid surface. This value is reported in field 11 of the NMEA GGA
-  sentence.
+GATAS Connect ownship V3 reports include pressure altitude when a measured sensor reading is
+available and the server supports that report version.
 
----
+## GDL90 altitude selection
 
-## GPS GGA Messages (NMEA)
+The `Gdl90Service` setting `mslAltFallback` controls whether GDL90 may use MSL height when pressure
+altitude is unavailable. It defaults to `true`.
 
-- **Field 9 – Altitude**: Orthometric height (i.e., height above mean sea level), typically based on
-  EGM96 or EGM2008.
-- **Field 11 – Geoid Separation**: The offset between the WGS84 ellipsoid and the geoid at that
-  location (i.e., geoid undulation).
+| Report | Available data | Altitude sent |
+| --- | --- | --- |
+| Ownship (report 10) | Pressure altitude available | Pressure altitude |
+| Ownship (report 10) | No pressure altitude; fallback enabled | Ownship MSL height |
+| Ownship (report 10) | No pressure altitude; fallback disabled | Unavailable |
+| Traffic (report 20) | Ownship pressure reference and target pressure altitude available | Target-reported pressure altitude |
+| Traffic (report 20) | Ownship pressure reference, target pressure altitude unavailable | Estimated pressure altitude using the target's ellipsoid height relative to ownship |
+| Traffic (report 20) | No ownship pressure reference; fallback enabled | Target MSL height, estimated using ownship geoid separation |
+| Traffic (report 20) | No ownship pressure reference; fallback disabled; target pressure altitude available | Target-reported pressure altitude |
+| Traffic (report 20) | No usable altitude under the selected rules | Unavailable |
 
----
+MSL fallback is a geographic height estimate, not pressure altitude. When pressure and MSL values
+are mixed, nearby aircraft can appear at different altitudes because atmospheric pressure varies
+with location and weather.
 
-## Altitude Definitions
-
-* PALT Pressure Altitude
-* MSL Main Sea Level = `ellipseHeight - geoidSeparation`
-* HAE Height Above Ellipse =` MSL + geoidSeparation`
-* geoidSep
-
-## Protocol-Specific Altitude References
-
-| Protocol       | Altitude Reference                       | Notes                                                            |
-|----------------|------------------------------------------|------------------------------------------------------------------|
-| FLARM          | HAE                                      |                                                                  |
-| OGN            | MSL                                      |                                                                  |
-| ADS-L          | HAE (ADS-L.4.SRD860.G.1.7)               |                                                                  |
-| FANET          | MSL                                      |                                                                  |
-| ADS-B (online) | HAE or Barometric, when QNH if available |                                                                  |
-| GDL90          | HAE or PALT                              | There is a capability switch that can switch between HAE and MSL |
-| FLARM PFLAA    | Relative altitudes from ownship          |                                                                  |
-
-> To calculate from AHE to MSL a Orthometric height needs to be applied from EGM96 or EGM2008.
-
-## EFB Requirements
-
-* Sky Demon
-    - GDL90 HAE
-    - GPS MSL + GeoidSep using $G_RMC, $G_GGA
-    - FLARM PFLAA relative altitudes
-* ForFLight
-    - GDL90 HAE and/OR PALT
-
----
-
-## Calculating Altitudes
-
-For GATAS, GGA messages we use altitude MSL and the geodicHight
-
-`MSL (Orthometric Height) = Ellipsoid Height − Geoid Separation`
-`Ellipsoid Height = MSL (Orthometric Height) + Geoid Separation`
-
-This allows you to present GPS-derived altitude in a way that aligns with traditional barometric
-references.
-
-Internaly all altitudes are converted to Height Above Elippsoid, this makes it far easer to show
-relative altitudes and have correct estimates if a plane in distance is above or below us.
-
----
-
-## What Do EFBs Expect?
-
-Most Electronic Flight Bags (EFBs) prefer to receive **altitudes relative to mean sea level (MSL)**.
-This typically means using EGM96-derived orthometric heights, which closely match barometric
-altitude in calm weather conditions.
-
----
-
-## References
-
-- [Mean Sea Level, GPS, and the Geoid – Esri](https://www.esri.com/about/newsroom/arcuser/mean-sea-level-gps-geoid)
-- [UNAVCO Geoid Height Calculator](https://www.unavco.org/software/geodetic-utilities/geoid-height-calculator/geoid-height-calculator.html)
-- [CalTopo](https://caltopo.com/map.html#ll=53.33415,6.06445&z=7&b=mbt)
-- [what is the geoid](https://support.virtual-surveyor.com/support/solutions/articles/1000261346-what-is-the-geoid-
-- [gps versus barometric altitude the definitive answer](https://xcmag.com/news/gps-versus-barometric-altitude-the-definitive-answer/)
+See [`resolveTrafficAltitude()`](../src/lib/core/ace/coreutils.hpp) and the
+[GDL90 service](../src/lib/gdl90service/ace/src/gdl90service.cpp) for the implementation.

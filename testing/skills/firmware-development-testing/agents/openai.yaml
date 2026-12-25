@@ -1,0 +1,4 @@
+interface:
+  display_name: "Firmware Development and Testing"
+  short_description: "Build, flash, and validate GATAS firmware"
+  default_prompt: "Use $firmware-development-testing to build and validate this firmware change."

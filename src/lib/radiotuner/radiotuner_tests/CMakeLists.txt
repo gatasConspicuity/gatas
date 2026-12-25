@@ -8,7 +8,7 @@ message(STATUS "Building tests.")
 add_definitions(-DCATCH_CONFIG_NO_POSIX_SIGNALS)
 add_definitions(-DUNIT_TESTING)
 add_definitions(-DGATAS_MAXIMUM_TCP_CLIENTS=4)
-add_definitions(-DGATAS_MAX_RADIOS=2)
+add_definitions(-DGATAS_MAX_RADIOS=3)
 add_definitions(-DGATAS_MAX_SOURCE_PER_RADIO=3)
 
 
@@ -39,6 +39,7 @@ set( SOURCES_IDIOMATIC_EXAMPLES
    
    # Tests
    countryregulations2_test.cpp
+   radio_capabilities_test.cpp
    # radiotunerrx_test.cpp
 )
 
@@ -52,7 +53,6 @@ set( ACE_SOURCE_FILES
         ../../core/ace/src/models.cpp
 
         ../ace/src/countryregulations_v2.cpp
-#        ../ace/src/radiotunertx_v2.cpp
 )
 
 
@@ -67,6 +67,10 @@ foreach(name ${TARGETS_IDIOMATIC_EXAMPLES})
     POST_BUILD
     COMMAND ${UNIT_TEST})
 endforeach()
+
+target_sources(radio_capabilities_test PRIVATE
+  ../ace/src/radiotunerrx_v2.cpp
+  ../ace/src/radiotunertx_v2.cpp)
 
 set(ALL_EXAMPLE_TARGETS
   ${TARGETS_IDIOMATIC_EXAMPLES}

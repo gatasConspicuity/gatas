@@ -36,8 +36,19 @@ namespace
     spin_lock_t *claimedSpinLock = nullptr;
 }
 
+#if defined(PICO_RP2040) || defined(PICO_RP2350)
+extern "C" {
+    extern char __StackLimit, __bss_end__;
+}
+#endif
+
 namespace CoreUtils
 {
+float pressureAltitudeFromHpa(float pressureHpa)
+{
+    return 44330.77f * (1.0f - powf(pressureHpa / 1013.25f, 0.190263f));
+}
+
 void init()
 {
     claimedSpinLock = SpinlockGuard::claim();
@@ -46,6 +57,11 @@ void init()
 spin_lock_t *sharedSpinLock()
 {
     return claimedSpinLock;
+}
+
+bool isUsReached(uint32_t referenceUs, uint32_t us)
+{
+    return usToReference(referenceUs, us) <= 0;
 }
 
 uint32_t timeUs32()
@@ -125,7 +141,6 @@ const etl::vector<GATAS::Modulename, 7> parsePath(const etl::string_view path, c
 size_t getTotalHeap(void)
 {
 #if defined(PICO_RP2040) || defined(PICO_RP2350)
-    extern char __StackLimit, __bss_end__;
     return static_cast<size_t>(
         reinterpret_cast<uintptr_t>(&__StackLimit) -
         reinterpret_cast<uintptr_t>(&__bss_end__));

@@ -13,7 +13,6 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/gdl90 GDL90)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/libcrc libcrc)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/libmodes libmodes)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/FLARM flarm::flarm)
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/vendor/ArduinoJson ArduinoJson)
 
 # Add subdirectories for each project
 add_subdirectory(lib/adsbdecoder/adsbdecoder_tests)
@@ -27,13 +26,22 @@ add_subdirectory(lib/gdl90service/gdl90service_tests)
 add_subdirectory(lib/gps/gps_tests)
 add_subdirectory(lib/adslace/adslace_tests)
 
+add_subdirectory(lib/airconnect/airconnect_tests)
+add_subdirectory(lib/gatasconnect/gatasconnect_tests)
+
+add_subdirectory(lib/dump1090Client/dump1090client_tests)
+add_subdirectory(lib/tranceiver/tranceiver_tests)
+add_subdirectory(lib/bmp580/bmp580_tests)
+
+add_subdirectory(../testing/integration integration)
+
 # Register every desktop test executable, including targets without a POST_BUILD
 # hook, and rerun them with CTest even when Ninja has nothing to rebuild.
 function(register_desktop_tests directory)
     get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
     foreach(target IN LISTS targets)
         get_target_property(type "${target}" TYPE)
-        if(type STREQUAL "EXECUTABLE" AND directory MATCHES "^${CMAKE_CURRENT_SOURCE_DIR}/lib/")
+        if(type STREQUAL "EXECUTABLE" AND (directory MATCHES "^${CMAKE_CURRENT_SOURCE_DIR}/lib/" OR directory MATCHES "/testing/integration(/|$)"))
             add_test(NAME "${target}" COMMAND "$<TARGET_FILE:${target}>")
             set_tests_properties("${target}" PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:${target}>")
         endif()

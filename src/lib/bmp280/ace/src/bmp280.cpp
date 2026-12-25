@@ -9,7 +9,7 @@ void Bmp280::start()
 
 void Bmp280::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
-    if (msg.moduleName == Bmp280::NAME)
+    if (msg.appliesTo(Bmp280::NAME))
     {
         compensation = msg.config.valueByPath(0, Bmp280::NAME, "compensation");
     }
@@ -89,6 +89,10 @@ void Bmp280::read_compensation_parameters()
 
 GATAS::PostConstruct Bmp280::postConstruct()
 {
+    if (device >= SpiModule::MAX_SPI_MODULES || cs >= NUM_BANK0_GPIOS)
+    {
+        return GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED;
+    }
     aceSpi = static_cast<SpiModule *>(BaseModule::moduleByName(*this, SpiModule::NAMES[device]));
     if (aceSpi == nullptr)
     {
@@ -147,8 +151,7 @@ void Bmp280::on_receive(const GATAS::Every1SecMsg &msg)
         pressure = compensate_pressure(pressure);
 
         statistics.lastPressurehPa = (pressure + compensation) / 100.0f;
-        const GATAS::BarometricPressure sample{statistics.lastPressurehPa, GATAS::PressureSource::PressureSensor};
-        ownshipState.updateBarometricPressure(GATAS::BarometricSource::Internal, sample, CoreUtils::msSinceEpoch());
+        ownshipState.updateBarometricPressure(statistics.lastPressurehPa, GATAS::PressureSource::SensorInternal);
         getBus().receive(GATAS::BarometricPressureMsg{});
     }
 }

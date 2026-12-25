@@ -1,13 +1,15 @@
 #pragma once
 
 #include "constants.hpp"
-#include <stdint.h>
-#include <time.h>
+#include <cstdint>
+#include <ctime>
+#include <math.h>
 #include <type_traits>
 
 #include "pico/time.h"
 
 #include "messages.hpp"
+#include "ownshipstate.hpp"
 #include "spinlockguard.hpp"
 
 #include "etl/string.h"
@@ -16,46 +18,73 @@
 
 namespace CoreUtils
 {
+    uint32_t timeUs32();
+
+    // Convert static pressure in hPa to ISA pressure altitude in metres.
+    float pressureAltitudeFromHpa(float pressureHpa);
+
+    // Convert ISA pressure altitude in metres to static pressure in hPa.
+    inline float pressureHpaAtAltitude(float altitudeMetres)
+    {
+        return 1013.25f * powf(1.0f - altitudeMetres / 44330.77f, 1.0f / 0.190263f);
+    }
+
     void init();
 
     spin_lock_t *sharedSpinLock();
 
-    /** Resolve a traffic altitude in metres using the ownship pressure reference.
+    /**
+     * Resolve traffic altitude in whole metres using the same altitude reference as ownship when possible.
+     * With valid ownship pressure altitude, prefer the target's reported pressure altitude. Otherwise,
+     * estimate the target's pressure altitude by adding its ellipsoid-height difference to ownship's
+     * pressure altitude.
      *
-     * Egress pressure | Ownship pressure | MSL fallback | Egress altitude
-     * Available       | Any              | Any          | Egress pressure
-     * Missing         | Available        | Any          | Ownship pressure + egress HAE - ownship HAE
-     * Missing         | Missing          | Enabled      | Egress HAE - ownship geoid separation
-     * Missing         | Missing          | Disabled     | Unavailable
+     * Without ownship pressure altitude, allowMslFallback uses the target's ellipsoid height minus
+     * ownship's geoid separation, even if the target reports pressure altitude. With fallback disabled,
+     * use the target's reported pressure altitude when available.
      *
-     * HAE values are assumed to be suitable for comparison. MSL fallback is a
-     * compatibility option and does not produce a measured pressure altitude.
+     * Return an empty optional if no altitude can be resolved or it is outside the int32_t range.
      */
     inline etl::optional<int32_t> resolveTrafficAltitude(const GATAS::AircraftPositionInfo &position,
-                                                         const GATAS::OwnshipState &ownshipState,
+                                                         const GATAS::OwnshipState &state,
                                                          bool allowMslFallback)
     {
-        if (position.isPressureAltitudeValid())
+        const auto offset = state.bestPressureOffset();
+        const auto fix = state.location.load();
+        // A pressure reference needs both an unexpired offset and a recent ownship fix.
+        const bool hasPressure = offset && fix.timestamp != 0 &&
+                                 timeUs32() - fix.timestamp <= GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US;
+        // Prefer reported pressure altitude when ownship uses pressure or MSL fallback is disabled.
+        if (position.isPressureAltitudeValid() && (hasPressure || !allowMslFallback))
         {
             return position.pressureAlt;
         }
 
-        const auto ownship = ownshipState.location.load();
-        // Use a wider intermediate so out-of-range inputs cannot overflow during subtraction.
         int64_t altitudeMetres = position.ellipseHeight;
-        if (const auto ownshipPressureAltitude = ownshipState.calculatePressureAltitude())
+        // Estimate traffic pressure altitude from the height difference to ownship.
+        if (hasPressure)
         {
-            altitudeMetres += static_cast<int32_t>(ownshipPressureAltitude.value()) - static_cast<int64_t>(ownship.ellipseHeight);
+            const float ownshipPressure = static_cast<float>(fix.ellipseHeight) + offset->metres;
+            // Check that ownship pressure altitude fits before converting to whole metres.
+            if (ownshipPressure < static_cast<float>(INT32_MIN) ||
+                ownshipPressure >= -static_cast<float>(INT32_MIN))
+            {
+                return etl::nullopt;
+            }
+            altitudeMetres += static_cast<int32_t>(ownshipPressure) - int64_t{fix.ellipseHeight};
         }
         else if (allowMslFallback)
         {
-            altitudeMetres -= ownship.geoidSeparation;
+            // Approximate traffic MSL altitude using ownship's geoid separation.
+            altitudeMetres -= fix.geoidSeparation;
         }
         else
         {
+            // No pressure altitude is usable and MSL fallback is disabled.
             return etl::nullopt;
         }
 
+        // Check that the calculated traffic altitude fits the return type.
         if (altitudeMetres < INT32_MIN || altitudeMetres > INT32_MAX)
         {
             return etl::nullopt;
@@ -64,14 +93,12 @@ namespace CoreUtils
     }
 
     /**
-     * Get a timestamp in us aligned on PPS so that for example45000 is at the exact pps
+     * Get a timestamp in us NOT aligned on PPS so that for example45000 is at the exact pps
      * This timestamp monotonically increases from power up
      * this works together with isReached to measure time differences
      * Use this to measure short time differences of less then 71minutes
      * \sa isReached
      */
-    uint32_t timeUs32();
-
     inline uint32_t timeUs32Raw()
     {
         return time_us_32();
@@ -166,13 +193,16 @@ namespace CoreUtils
      * It will properly handle wraparounds if the time is less than 35 minutes in difference
      * \sa timeUs32
      */
-    inline bool isUsReached(uint32_t referenceUs, uint32_t us = timeUs32())
-    {
-        return usToReference(referenceUs, us) <= 0;
-    }
+    bool isUsReached(uint32_t referenceUs, uint32_t us = timeUs32());
     inline bool isUsReachedRaw(uint32_t referenceUs, uint32_t us = timeUs32Raw())
     {
         return usToReferenceRaw(referenceUs, us) <= 0;
+    }
+
+    // Compare startup-second deadlines across uint32_t wrap, within half the counter range.
+    inline bool isReachedS(uint32_t referenceSeconds, uint32_t nowSeconds = timeS32())
+    {
+        return static_cast<int32_t>(referenceSeconds - nowSeconds) <= 0;
     }
 
     /**
@@ -694,19 +724,6 @@ namespace CoreUtils
     }
 
     /**
-     * Returns the pin number from the pin map, when not found returns -1 to indicate that
-     */
-    inline uint8_t pinValue(const GATAS::PinTypeMap &pm, const GATAS::PinType &pinName, uint8_t defaultValue = UINT8_MAX)
-    {
-        auto it = pm.find(pinName);
-        if (it != pm.end())
-        {
-            return it->second;
-        }
-        return defaultValue;
-    }
-
-    /**
      * Decide if an aircraft is airborn based on category and speed
      * Own our ownship is a Helicopter or baloon, it's best to indicate we are airborn, even if we don't have an airspeed
      * This is the same for obstacle or slow moving objects. Some EFB's don't show traffic on 'ground', so to ensure
@@ -734,19 +751,4 @@ namespace CoreUtils
         }
     }
 
-    /**
-     * Find a pin number and if not found, return the default
-     * @param pinMap
-     * @param pin
-     * @param defaultNum
-     */
-    inline uint8_t getPin(const GATAS::PinTypeMap &pinMap, GATAS::PinType pin, uint8_t defaultNum)
-    {
-        auto it = pinMap.find(pin);
-        if (it != pinMap.end())
-        {
-            return static_cast<uint8_t>(it->second);
-        }
-        return defaultNum;
-    }
 }

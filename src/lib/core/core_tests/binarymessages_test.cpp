@@ -32,6 +32,114 @@ TEST_CASE("Aircraft position V1 decodes the Rust unsigned ellipsoid-height range
     REQUIRE(position->address == 0x010203U);
 }
 
+TEST_CASE("Legacy COBS traffic codes are translated independently of ingress", "[binarymessages]")
+{
+    using GATAS::ConspicuityProtocol;
+    time_us_Value = 20'000'000;
+    CoreUtils::setPPS(0);
+    CoreUtils::setOffsetMsSinceEpoch(20'000);
+
+    using Decoder = decltype(&BinaryMessages::deserializeAircraftPositionV1);
+    const struct
+    {
+        uint8_t messageId;
+        uint8_t fixedSize;
+        uint8_t protocolOffset;
+        Decoder decode;
+    } versions[] = {
+        {1, 24, 5, BinaryMessages::deserializeAircraftPositionV1},
+        {8, 28, 7, BinaryMessages::deserializeAircraftPositionV2},
+        {9, 32, 7, BinaryMessages::deserializeAircraftPositionV3}
+    };
+    const etl::array expected{
+        ConspicuityProtocol::FLARM, ConspicuityProtocol::ADSL_M_BAND, ConspicuityProtocol::ADSL_O_BAND_HDR,
+        ConspicuityProtocol::FANET, ConspicuityProtocol::OGN, ConspicuityProtocol::ADSB, ConspicuityProtocol::MLAT};
+
+    for (const auto &version : versions)
+    {
+        CAPTURE(version.messageId);
+        uint8_t raw[32] = {};
+        raw[0] = version.messageId;
+        if (version.protocolOffset == 7)
+        {
+            raw[1] = 0x4A;
+            raw[2] = 0x38; // 19,000 ms into the minute
+        }
+        raw[version.protocolOffset - 1] = 1; // ICAO regardless of wire protocol
+        auto decode = [&]()
+        {
+            etl::bit_stream_reader reader(raw, version.fixedSize, etl::endian::big);
+            return version.decode(0.0f, 0.0f, reader);
+        };
+
+        for (size_t code = 0; code < expected.size(); ++code)
+        {
+            CAPTURE(code);
+            raw[version.protocolOffset] = static_cast<uint8_t>(code);
+            const auto position = decode();
+            REQUIRE(position.has_value());
+            CHECK(expected[code] == position->protocol);
+            CHECK(GATAS::TrafficIngress::Connect == position->ingress);
+            CHECK(GATAS::AddressType::ICAO == position->addressType);
+        }
+
+        for (uint8_t code : {7, 253, 254, 255})
+        {
+            CAPTURE(code);
+            raw[version.protocolOffset] = code;
+            CHECK_FALSE(decode().has_value());
+        }
+    }
+}
+
+TEST_CASE("Rust and Kotlin traffic frames decode with the existing layouts", "[binarymessages]")
+{
+    time_us_Value = 20'000'000;
+    CoreUtils::setPPS(0);
+    CoreUtils::setOffsetMsSinceEpoch(20'000);
+
+    // Rust gatas-protocol and Kotlin Companion produced identical V1 and V2 bytes.
+    const uint8_t v1[] = {
+        0x0a, 0x01, 0x01, 0x02, 0x03, 0x01, 0x05, 0x1e, 0xfe, 0x92, 0x04, 0x02, 0x62, 0x5a,
+        0x01, 0x02, 0xc8, 0x01, 0x03, 0x13, 0x88, 0x01, 0x07, 0x01, 0x04, 0x54, 0x45, 0x53, 0x54, 0x00};
+    const uint8_t v2[] = {
+        0x0c, 0x08, 0x4a, 0x38, 0x01, 0x02, 0x03, 0x01, 0x05, 0x1e, 0xfe, 0x92, 0x04, 0x02, 0x62, 0x5a,
+        0x01, 0x02, 0xc8, 0x01, 0x03, 0x13, 0x88, 0x01, 0x09, 0x01, 0x1e, 0x14, 0x04, 0x54, 0x45, 0x53, 0x54, 0x00};
+    // Rust gatas-protocol V3 carries 90 m pressure altitude and QNH 1013.3 hPa.
+    const uint8_t v3[] = {
+        0x0c, 0x09, 0x4a, 0x38, 0x01, 0x02, 0x03, 0x01, 0x05, 0x1e, 0xfe, 0x92, 0x04, 0x02, 0x62, 0x5a,
+        0x03, 0x04, 0x4c, 0x01, 0x03, 0x13, 0x88, 0x01, 0x0d, 0x01, 0x1e, 0x14, 0x04, 0x42, 0x27, 0x95,
+        0x04, 0x54, 0x45, 0x53, 0x54, 0x00};
+
+    using Decoder = decltype(&BinaryMessages::deserializeAircraftPositionV1);
+    const struct
+    {
+        etl::span<const uint8_t> frame;
+        Decoder decode;
+        int32_t pressureAltitude;
+    } fixtures[] = {
+        {v1, BinaryMessages::deserializeAircraftPositionV1, GATAS::INVALID_BARO_ALTITUDE},
+        {v2, BinaryMessages::deserializeAircraftPositionV2, GATAS::INVALID_BARO_ALTITUDE},
+        {v3, BinaryMessages::deserializeAircraftPositionV3, 90}
+    };
+    for (const auto &fixture : fixtures)
+    {
+        uint8_t raw[sizeof(v3)] = {};
+        const auto length = decodeCOBS(fixture.frame.data(), fixture.frame.size(), raw, sizeof(raw));
+        REQUIRE(length > 0);
+        etl::bit_stream_reader reader(raw, length, etl::endian::big);
+        const auto position = fixture.decode(52.0f, 4.0f, reader);
+        REQUIRE(position.has_value());
+        CHECK(GATAS::TrafficIngress::Connect == position->ingress);
+        CHECK(GATAS::ConspicuityProtocol::ADSB == position->protocol);
+        CHECK(GATAS::AddressType::ICAO == position->addressType);
+        CHECK(0x010203U == position->address);
+        CHECK("TEST" == position->callSign);
+        CHECK(100 == position->ellipseHeight);
+        CHECK(fixture.pressureAltitude == position->pressureAlt);
+    }
+}
+
 TEST_CASE("Aircraft configuration exposes WiFi mode and dirty state in flags", "[binarymessages]")
 {
     etl::array<uint32_t, 2> addresses = {0x010203, 0x040506};
@@ -40,7 +148,7 @@ TEST_CASE("Aircraft configuration exposes WiFi mode and dirty state in flags", "
     uint8_t buffer[64] = {};
 
     etl::bit_stream_writer ncWriter(buffer, rawSize, etl::endian::big);
-    BinaryMessages::serializeAircraftConfigurationV2(ncWriter, 0x01020304, 0x050607, addressSpan, 0x0a0b0c0d, 0x0e0f10, GATAS::WifiMode::NC, 0xab, false);
+    BinaryMessages::serializeAircraftConfigurationV2(ncWriter, 0x01020304, 0x050607, addressSpan, 0x0a0b0c0d, 0x0e0f10, GATAS::WifiMode::NC, 0xab, false, false);
     REQUIRE(buffer[0] == BinaryMessages::DataType(BinaryMessages::DataType::AIRCRAFT_CONFIGURATIONS_V2).get_value());
     REQUIRE((buffer[1] & BinaryMessages::AIRCRAFT_CONFIGURATION_WIFI_MODE_MASK) == static_cast<uint8_t>(GATAS::WifiMode::NC));
     const uint8_t expected[] = {
@@ -56,20 +164,23 @@ TEST_CASE("Aircraft configuration exposes WiFi mode and dirty state in flags", "
     }
 
     etl::bit_stream_writer apWriter(buffer, rawSize, etl::endian::big);
-    BinaryMessages::serializeAircraftConfigurationV2(apWriter, 0x01020304, 0x050607, addressSpan, 0x0a0b0c0d, 0x0e0f10, GATAS::WifiMode::AP, 0xab, false);
+    BinaryMessages::serializeAircraftConfigurationV2(apWriter, 0x01020304, 0x050607, addressSpan, 0x0a0b0c0d, 0x0e0f10, GATAS::WifiMode::AP, 0xab, false, false);
     REQUIRE((buffer[1] & BinaryMessages::AIRCRAFT_CONFIGURATION_WIFI_MODE_MASK) == static_cast<uint8_t>(GATAS::WifiMode::AP));
 
     etl::bit_stream_writer clientWriter(buffer, rawSize, etl::endian::big);
-    BinaryMessages::serializeAircraftConfigurationV2(clientWriter, 0x01020304, 0x050607, addressSpan, 0x0a0b0c0d, 0x0e0f10, GATAS::WifiMode::CLIENT, 0xab, true);
+    BinaryMessages::serializeAircraftConfigurationV2(clientWriter, 0x01020304, 0x050607, addressSpan, 0x0a0b0c0d, 0x0e0f10, GATAS::WifiMode::CLIENT, 0xab, true, false);
     REQUIRE((buffer[1] & BinaryMessages::AIRCRAFT_CONFIGURATION_WIFI_MODE_MASK) == static_cast<uint8_t>(GATAS::WifiMode::CLIENT));
 
     for (const auto mode : {GATAS::WifiMode::NC, GATAS::WifiMode::AP, GATAS::WifiMode::CLIENT})
     {
         for (const bool dirty : {false, true})
         {
-            etl::bit_stream_writer writer(buffer, rawSize, etl::endian::big);
-            BinaryMessages::serializeAircraftConfigurationV2(writer, 0x01020304, 0x050607, addressSpan, 0x0a0b0c0d, 0x0e0f10, mode, 0xab, dirty);
-            REQUIRE((static_cast<uint8_t>(mode) | (dirty ? 0x04U : 0U)) == buffer[1]);
+            for (const bool privacy : {false, true})
+            {
+                etl::bit_stream_writer writer(buffer, rawSize, etl::endian::big);
+                BinaryMessages::serializeAircraftConfigurationV2(writer, 0x01020304, 0x050607, addressSpan, 0x0a0b0c0d, 0x0e0f10, mode, 0xab, dirty, privacy);
+                REQUIRE((static_cast<uint8_t>(mode) | (dirty ? 0x04U : 0U) | (privacy ? 0x08U : 0U)) == buffer[1]);
+            }
         }
     }
 }
@@ -82,10 +193,10 @@ TEST_CASE("Framed aircraft configuration includes firmware version without shift
     const auto written = BinaryMessages::serializeAircraftConfigurationV2(
         framed, sizeof(framed), 0x01020304, 0x050607,
         etl::span<uint32_t>(addresses.data(), addresses.size()),
-        0x0a0b0c0d, 0x0e0f10, GATAS::WifiMode::CLIENT, 0xab, true);
+        0x0a0b0c0d, 0x0e0f10, GATAS::WifiMode::CLIENT, 0xab, true, true);
     REQUIRE(written > 0);
     REQUIRE(decodeCOBS(framed, written, raw, sizeof(raw)) == BinaryMessages::serializeAircraftConfigurationSizeV2().items(addresses.size()));
-    REQUIRE((static_cast<uint8_t>(GATAS::WifiMode::CLIENT) | 0x04U) == raw[1]);
+    REQUIRE((static_cast<uint8_t>(GATAS::WifiMode::CLIENT) | 0x0cU) == raw[1]);
     REQUIRE(raw[13] == GATAS::VERSION_MAJOR);
     REQUIRE(raw[14] == GATAS::VERSION_MINOR);
     REQUIRE(raw[15] == GATAS::VERSION_BUGFIX);
@@ -355,9 +466,8 @@ TEST_CASE("Ownship V3 uploads only measured absolute pressure altitude", "[binar
     for (const int32_t metres : {900, -139, 0, -32767, 32767, -32768, 32768})
     {
         uint8_t framed[64] = {};
-        const GATAS::SelectedPressureAltitude sample{static_cast<float>(metres),
-            GATAS::BarometricSource::Internal, GATAS::PressureSource::PressureSensor};
-        const auto size = BinaryMessages::serializeOwnshipPositionV3(framed, sizeof(framed), ownship, sample);
+        const auto size = BinaryMessages::serializeOwnshipPositionV3(
+            framed, sizeof(framed), ownship, static_cast<float>(metres));
         REQUIRE(size > 0);
         uint8_t raw[64] = {};
         REQUIRE(decodeCOBS(framed, size, raw, sizeof(raw)) == rawSize);
@@ -366,15 +476,6 @@ TEST_CASE("Ownship V3 uploads only measured absolute pressure altitude", "[binar
         REQUIRE(raw[26] == static_cast<uint8_t>((static_cast<uint16_t>(expected) >> 8) & 0xff));
         REQUIRE(raw[27] == static_cast<uint8_t>(expected & 0xff));
         REQUIRE(raw[28] == 3);
-    }
-    for (const auto method : {GATAS::PressureSource::Calculated, GATAS::PressureSource::Unavailable})
-    {
-        uint8_t raw[rawSize] = {};
-        etl::bit_stream_writer writer(raw, rawSize, etl::endian::big);
-        BinaryMessages::serializeOwnshipPositionV3(writer, ownship,
-            GATAS::SelectedPressureAltitude{900.0f, GATAS::BarometricSource::External, method});
-        REQUIRE(raw[26] == 0x80);
-        REQUIRE(raw[27] == 0);
     }
     uint8_t raw[rawSize] = {};
     etl::bit_stream_writer writer(raw, rawSize, etl::endian::big);

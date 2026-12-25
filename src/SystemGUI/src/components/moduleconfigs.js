@@ -120,7 +120,7 @@ class AircraftTrackerConfig extends ModuleConfig {
             <span class="help-label" tabindex="0" aria-label="About Add Data Source Prefix">
               ${html.raw(icon.help)}
               <span class="app-tooltip" role="tooltip">
-                Prefix tracked callsigns with the two-letter datasource code, for example <code>OG</code> or <code>FL</code>, so connected EFBs can show how the traffic was received.
+                Prefix tracked callsigns with the two-letter protocol code, for example <code>og</code> or <code>fl</code>, so connected EFBs can show the traffic protocol.
               </span>
             </span>
           </div>
@@ -209,7 +209,7 @@ customElements.define("dataport-config", DataPortConfig);
 
 class Gdl90ServiceConfig extends ModuleConfig {
   created() {
-    this._initForm(store.getModuleData("Gdl90Service"));
+    this._initForm(store.getModuleData("Gdl90Service").then(data => ({ mslAltFallback: true, ...data })));
   }
 
   mounted() {
@@ -233,7 +233,7 @@ class Gdl90ServiceConfig extends ModuleConfig {
   }
 
   render(html) {
-    const mslAltFallback = this.state?.data?.mslAltFallback === true || this.state?.data?.mslAltFallback === 1;
+    const mslAltFallback = Boolean(this.state?.data?.mslAltFallback ?? true);
     return html`
       <h4>Configuration of the GDL90 Service</h4>
       <p>
@@ -247,7 +247,7 @@ class Gdl90ServiceConfig extends ModuleConfig {
             <span class="help-label" tabindex="0" aria-label="About MSL altitude fallback">
               ${html.raw(icon.help)}
               <span class="app-tooltip" role="tooltip">
-                When disabled, GDL90 sends pressure altitude as unavailable if no pressure altitude is available. When enabled, GDL90 substitutes GPS-derived MSL altitude.
+                Enabled by default. When ownship pressure altitude is unavailable, OpenAce uses GPS-derived MSL altitude for both ownship and traffic reports.
               </span>
             </span>
           </div>
@@ -255,13 +255,18 @@ class Gdl90ServiceConfig extends ModuleConfig {
             type="checkbox"
             id="mslAltFallback"
             ref="mslAltFallback"
+            aria-describedby="mslFallbackNotice"
             onchange=${(event) => { this.state.data.mslAltFallback = event.target.checked; }}
           />
           ${mslAltFallback
-            ? html`<div class="notice notice--warning">
+        ? html`<div class="notice notice--warning" id="mslFallbackNotice">
                 MSL altitude is not pressure altitude. Use this fallback for conspicuity only; do not rely on it for flying or vertical separation.
               </div>`
-            : ""}
+        : html`<div class="notice notice--danger" id="mslFallbackNotice" role="alert">
+                <strong>Warning: Nearby traffic may disappear from your EFB</strong>
+                <p>With MSL fallback off, some EFBs may hide nearby aircraft when OpenAce has no ownship pressure altitude.
+                   Your own position can still appear on the map. Enable MSL fallback to keep sending altitude with traffic reports.</p>
+              </div>`}
         </div>
         ${this.buttonArray(html)}
       </form>
@@ -501,8 +506,10 @@ class ADSBDecoderConfig extends ModuleConfig {
 customElements.define("adsbdecoder-config", ADSBDecoderConfig);
 
 class Bmp280Config extends ModuleConfig {
+  static moduleName = "Bmp280";
+
   created() {
-    this._initForm(store.getModuleData("Bmp280"));
+    this._initForm(store.getModuleData(this.constructor.moduleName));
   }
 
   mounted() {
@@ -527,14 +534,14 @@ class Bmp280Config extends ModuleConfig {
       ])
       .onSuccess((event) => {
         const data = this._getFormData();
-        store.updateModuleData("Bmp280", { ...this.copyOfData, ...data }).then(() => {
+        store.updateModuleData(this.constructor.moduleName, { ...this.copyOfData, ...data }).then(() => {
           this.close();
         });
       });
   }
 
   _setFormData(data) {
-    this.$refs.compensation.value = data.compensation;
+    this.$refs.compensation.value = data.compensation ?? 0;
   }
 
   _getFormData() {
@@ -545,17 +552,16 @@ class Bmp280Config extends ModuleConfig {
 
   render(html) {
     return html`
-      <h4>Configuration of the Bmp280 pressure sensor</h4>
-      <p>This module reads the Bmp280 pressure sensor and makes the data available to other modules that require them.</p>
+      <h4>${this.constructor.moduleName} pressure sensor</h4>
 
       <form ref="form" autocomplete="off" novalidate="novalidate">
         <div class="page-section app-grid app-grid--2">
           <label for="compensation">
-            Compensation:
-            <input type="text" id="compensation" ref="compensation" placeholder="0" } />
+            Pressure offset (Pa)
+            <input type="text" id="compensation" ref="compensation" placeholder="0" />
           </label>
         </div>
-        <div class="notice">Compensation allows you to add an offset to the measured pressure for more accurate readings.</div>
+        <div class="notice">Enter a whole number from −500 to 500 Pa. An offset of 50 Pa raises the reading by 0.50 hPa.</div>
 
         ${this.buttonArray(html)}
       </form>
@@ -564,6 +570,12 @@ class Bmp280Config extends ModuleConfig {
 }
 
 customElements.define("bmp280-config", Bmp280Config);
+
+class Bmp580Config extends Bmp280Config {
+  static moduleName = "Bmp580";
+}
+
+customElements.define("bmp580-config", Bmp580Config);
 
 class GDLoverUDPConfig extends ModuleConfig {
   created() {
@@ -779,6 +791,7 @@ class Dump1090ClientConfig extends ModuleConfig {
   render(html) {
     return html`
       <h4>Configuration of the Dump1090 Client</h4>
+      <p class="notice notice--warning">Dump1090 is intended for development and testing only.</p>
       <p>
         This module enables reading ADS-B data in the format '*8D7C7181215D01A08208204D8BF1;' from an external system like Dump1090 into GATAS (port
         &lt;IP&gt;:30002), processing them as traffic targets. Ensure that the ADSBDecoder is enabled and there is traffic within the filtered ranges above or
@@ -807,7 +820,7 @@ class Dump1090ClientConfig extends ModuleConfig {
 }
 customElements.define("dump1090client-config", Dump1090ClientConfig);
 
-class SX1262 extends ModuleConfig {
+class TransceiverConfig extends ModuleConfig {
   created() {
     this._initForm(store.getModuleData(this.name));
   }
@@ -833,6 +846,9 @@ class SX1262 extends ModuleConfig {
         },
       ])
       .onSuccess((event) => {
+        if (!this.$refs.form.reportValidity()) {
+          return;
+        }
         const data = this._getFormData();
         store.updateModuleData(this.name, { ...this.copyOfData, ...data }).then(() => {
           this.close();
@@ -841,12 +857,19 @@ class SX1262 extends ModuleConfig {
   }
 
   _setFormData(data) {
+    if (this.$refs.ookGain) {
+      const gain = data.ookGain ?? 13;
+      this.$refs.fixedGain.checked = gain !== 0;
+      this.$refs.ookGain.disabled = gain === 0;
+      this.$refs.ookGain.value = Number.isInteger(gain) && gain >= 1 && gain <= 13 ? gain : 13;
+    }
     this.$refs.offset.value = data.offset;
     this.$refs.txEnabled.checked = data.txEnabled;
   }
 
   _getFormData() {
     return {
+      ...(this.$refs.ookGain && { ookGain: this.$refs.fixedGain.checked ? this.$refs.ookGain.valueAsNumber : 0 }),
       offset: this.$refs.offset.value,
       txEnabled: this.$refs.txEnabled.checked,
     };
@@ -854,7 +877,7 @@ class SX1262 extends ModuleConfig {
 
   render(html) {
     return html`
-      <h4>Configuration of the ${this.name} LoRaWAN module</h4>
+      <h4>Configuration of the ${this.name} transceiver</h4>
 
       <form ref="form" autocomplete="off" novalidate="novalidate">
         <div class="page-section app-grid app-grid--2">
@@ -879,6 +902,17 @@ class SX1262 extends ModuleConfig {
             <br />
             <input type="checkbox" id="txEnabled" ref="txEnabled" placeholder="1" />
           </label>
+          ${this.name.startsWith("Lr2021") ? html`
+            <label>
+              <input type="checkbox" ref="fixedGain" checked
+                onchange=${() => { this.$refs.ookGain.disabled = !this.$refs.fixedGain.checked; }} />
+              Fixed ADS-B gain (clear for automatic)
+            </label>
+            <label>
+              ADS-B gain step (1–13)
+              <input type="number" ref="ookGain" min="1" max="13" step="1" required value="13" />
+            </label>
+          ` : ""}
         </div>
         <br />
 
@@ -888,16 +922,17 @@ class SX1262 extends ModuleConfig {
   }
 }
 
-class Sx1262_0 extends SX1262 {
-  name = "Sx1262_0";
-}
-
-class Sx1262_1 extends SX1262 {
-  name = "Sx1262_1";
-}
+class Sx1262_0 extends TransceiverConfig { name = "Sx1262_0"; }
+class Sx1262_1 extends TransceiverConfig { name = "Sx1262_1"; }
 
 customElements.define("sx1262_0-config", Sx1262_0);
 customElements.define("sx1262_1-config", Sx1262_1);
+
+class Lr2021_0 extends TransceiverConfig { name = "Lr2021_0"; }
+class Lr2021_1 extends TransceiverConfig { name = "Lr2021_1"; }
+
+customElements.define("lr2021_0-config", Lr2021_0);
+customElements.define("lr2021_1-config", Lr2021_1);
 
 class BluetoothConfig extends ModuleConfig {
   created() {

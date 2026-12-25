@@ -39,6 +39,7 @@ namespace GATAS
     constexpr uint8_t MAX_AIRCRAFT_CONFIG = 10;            // See also session.js line 58
     constexpr uint8_t MAX_LENGTH_ADSB = 33;
     constexpr float GROUNDSPEED_CONSIDERING_AIRBORN = 3.f; // groundspeed 3m/s == 5.8kt is considered beeing airborn
+    constexpr uint32_t ADAPTIVE_RADIUS_MAX = 100'000; // Maximum distance whe aircrafts will be tracked
 
     using NMEAString = etl::string<NMEA_MAX_LENGTH>;   // NMEA sentence
     using IcaoAddress = etl::string<8>;                // ICAO Address as hex string
@@ -46,6 +47,7 @@ namespace GATAS
     using ADSBString = etl::string<MAX_LENGTH_ADSB>;   // ADSB message, similar as from dump1090
     using ConfigString = etl::string<64>;              // Maximum length of value from the configuration
     using Modulename = etl::string<17>;
+    constexpr size_t CONFIG_TEXT_CAPACITY = 4096; // Includes the terminating NUL.
     using ConfigPathString = etl::string<65>; // Maximum path length of value from the configuration including api name and module name
     using GDLData = etl::vector<uint8_t, 52>; // GDLXX Message
     using AircraftAddress = uint32_t;         // ICAO code, FLARM ID or OGN ID
@@ -54,15 +56,17 @@ namespace GATAS
     class AircraftPositionInfo;
     using AdslObandUplinkAircraft = etl::vector<GATAS::AircraftPositionInfo, 10>;
 
-    // 32 Byte is a decoded manchester frame
-    // 64 is an manchester frame
-    // 216 byte are LORA ADSL-H Frames
-    // Maximum size should be 0xC8 (200 bytes) which is ADSL TrafficUplink + 4 byte because we shift a byte
-    // 607 for GatasCOnnect
-    using GlobalPoolConfiguration = MultiPoolAllocator<PoolSpec<32, 8>, PoolSpec<64, 4>, PoolSpec<0xD0 + 4, 4>, PoolSpec<648, 2>>;
+    // One LR2021 FIFO snapshot holds nine complete 28-byte ADS-B captures.
+    constexpr size_t RX_FRAME_QUEUE_SIZE = 9;
 
-    enum class PinType : uint8_t;
-    using PinTypeMap = etl::flat_map<PinType, uint8_t, 8>;
+    // Desktop aircraft records have wider pointers than the firmware records.
+    constexpr size_t LARGE_POOL_BLOCK_SIZE = sizeof(void *) == 4 ? 864 : 1040;
+
+    using GlobalPoolConfiguration = MultiPoolAllocator<
+        PoolSpec<32, RX_FRAME_QUEUE_SIZE + 1>, // Extra block for Manchester errors
+        PoolSpec<64, 4>,                      // Manchester frames
+        PoolSpec<0xD0 + 4, 4>,                // ADS-L frames
+        PoolSpec<LARGE_POOL_BLOCK_SIZE, 2>>;  // GatasConnect and tracker batches
 
     constexpr etl::format_spec ICAO_HEX_FORMAT = etl::format_spec{}.hex().width(6).upper_case(true);
     constexpr etl::format_spec RESET_FORMAT = etl::format_spec{};

@@ -118,6 +118,11 @@ struct PoolWrapper
 
     void *allocate()
     {
+        // ETL can assert on exhaustion. The caller handles a missing block.
+        if (pool.full())
+        {
+            return nullptr;
+        }
         block_t *b = pool.allocate();
         return b ? static_cast<void *>(b->data) : nullptr;
     }
@@ -202,6 +207,13 @@ public:
 
         SemaphoreGuard lock(portMAX_DELAY, mutex);
         return realloc_impl<0>(ptr, newSize);
+    }
+
+    template <size_t I>
+    size_t blocksUsed() const
+    {
+        SemaphoreGuard lock(portMAX_DELAY, mutex);
+        return etl::get<I>(pools).pool.size();
     }
 
     // Test helper

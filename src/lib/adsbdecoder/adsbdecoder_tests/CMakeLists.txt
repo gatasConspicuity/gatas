@@ -41,8 +41,10 @@ endif()
 # These examples use the standard separate compilation
 set(SOURCES_IDIOMATIC_EXAMPLES # Tests
     adsb_test.cpp
+    mode_s_test.cpp
     addresscache_test.cpp
     adsbdatacollector_test.cpp
+    cpr_test.cpp
 )
 
 string(REPLACE ".cpp" "" BASENAMES_IDIOMATIC_EXAMPLES
@@ -67,6 +69,8 @@ foreach(name ${TARGETS_IDIOMATIC_EXAMPLES})
     POST_BUILD
     COMMAND ${UNIT_TEST})
 endforeach()
+
+target_compile_definitions(mode_s_test PRIVATE GATAS_MODE_S=1)
 
 configure_file(adsb.txt adsb.txt COPYONLY)
 

@@ -2,6 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 
+#include <algorithm>
+#include <cstring>
 #include "ace/messagerouter.hpp"
 #include "ace/messages.hpp"
 #include <iostream>
@@ -13,15 +15,14 @@
 #define private public
 
 const uint8_t DEFAULT_GATAS_CONFIG[] = R"=(
-{"signature": 250801}
+[General]
+signature=250801
+[config]
 )=";
 
 #include "inmemorystore.hpp"
 #include "config.hpp"
-#include "../../idle/ace/idle.hpp"
-#include "../../gatasconnect/ace/gatasconnect.hpp"
 
-extern uint8_t bootId;
 
 // Ordinary API tests require an available mutex; individual tests can force
 // contention explicitly. Restore the shared stub after every test/section.
@@ -30,14 +31,6 @@ struct SemaphoreMockScope
     uint32_t previous = xSemaphoreTakeValue;
     SemaphoreMockScope() { xSemaphoreTakeValue = pdTRUE; }
     ~SemaphoreMockScope() { xSemaphoreTakeValue = previous; }
-};
-
-class TestIdle : public Idle
-{
-public:
-    using Idle::Idle;
-protected:
-    void performSystemAction(GATAS::DeviceAction) override {}
 };
 
 GATAS::ThreadSafeBus<50> bus;
@@ -103,22 +96,62 @@ public:
     void on_receive_unknown(const etl::imessage &) {}
 };
 
-TEST_CASE_METHOD(SemaphoreMockScope, "Configuration saves and web system actions", "[device-actions]")
+TEST_CASE_METHOD(SemaphoreMockScope, "Section edits, full INI and Flash notify live config subscribers")
+{
+    struct Receiver : etl::message_router<Receiver, GATAS::ConfigUpdatedMsg>
+    {
+        int updates = 0;
+        bool txEnabled = false;
+        bool hasRecipient = false;
+        void on_receive(const GATAS::ConfigUpdatedMsg &msg)
+        {
+            ++updates;
+            if (msg.appliesTo("Lr2021_1"))
+            {
+                txEnabled = msg.config.valueByPath(false, "Lr2021_1", "txEnabled");
+            }
+            if (msg.appliesTo("GDLoverUDP"))
+            {
+                hasRecipient = msg.config.ipPortBypath("GDLoverUDP", "ips/0").ip != UINT32_MAX;
+            }
+        }
+        void on_receive_unknown(const etl::imessage &) {}
+    } receiver;
+
+    uint8_t ram[4096] = {}, flash[4096] = {}, binary[4096] = {};
+    InMemoryStore ramStore(4096, ram), flashStore(4096, flash), binaryStore(4096, binary);
+    GATAS::ThreadSafeBus<8> bus;
+    Config config(bus, ramStore, flashStore, binaryStore, DEFAULT_GATAS_CONFIG);
+    config.postConstruct();
+    bus.subscribe(receiver);
+    REQUIRE(config.setData("[Lr2021_1]\ntxEnabled=true\n", "/api/Config/Lr2021_1.ini"));
+    REQUIRE(receiver.txEnabled);
+    REQUIRE(config.setData("[GDLoverUDP]\nips.0.ip=192.0.2.1\nips.0.port=4000\n", "/api/Config/GDLoverUDP.ini"));
+    REQUIRE(receiver.hasRecipient);
+    REQUIRE(config.setData("[General]\nsignature=250801\n[Lr2021_1]\ntxEnabled=false\n", "/api/Config.ini"));
+    REQUIRE_FALSE(receiver.txEnabled);
+    REQUIRE_FALSE(receiver.hasRecipient);
+    receiver.txEnabled = true;
+    receiver.hasRecipient = true;
+    REQUIRE(config.setData("{}", "/api/Config/SaveBr.json"));
+    REQUIRE_FALSE(receiver.txEnabled);
+    REQUIRE_FALSE(receiver.hasRecipient);
+    REQUIRE(receiver.updates == 4);
+}
+
+TEST_CASE_METHOD(SemaphoreMockScope, "Configuration saves and handles flash faults", "[device-actions]")
 {
     uint8_t ram[4096] = {}, flash[4096] = {}, binary[4096] = {};
     InMemoryStore ramStore(4096, ram), binaryStore(4096, binary);
     FaultStore flashStore(4096, flash);
     GATAS::ThreadSafeBus<8> localBus;
-    SystemActionReceiver systemActions;
-    localBus.subscribe(systemActions);
     Config config(localBus, ramStore, flashStore, binaryStore, DEFAULT_GATAS_CONFIG);
     config.postConstruct();
     REQUIRE_FALSE(config.isDirty());
     config.start();
-    TestIdle idle(localBus, config);
-    idle.postConstruct();
-    localBus.subscribe(idle);
-    REQUIRE(config.setData(R"({"aircraftId":"TEST"})", "/api/Config/config.json"));
+    REQUIRE(config.setData(R"ini([config]
+aircraftId=TEST
+)ini", "/api/Config/config.ini"));
     REQUIRE(config.isDirty());
 
     SECTION("SaveBr verifies readback and avoids unchanged flash writes")
@@ -138,7 +171,6 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Configuration saves and web system actions
         SECTION("Short write") { flashStore.failure = FaultStore::Failure::Short; }
         SECTION("Corrupt write") { flashStore.failure = FaultStore::Failure::Corrupt; }
         REQUIRE_FALSE(config.setData("{}", "/api/Config/SaveBr.json"));
-        REQUIRE_FALSE(config.persistentMatchesVolatile());
         REQUIRE(config.isDirty());
         REQUIRE(config.strValueByPath("", "config", "aircraftId") == "TEST");
         REQUIRE(config.statistics.persistentStoreSize == 0);
@@ -152,120 +184,13 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Configuration saves and web system actions
     SECTION("A busy mutex rejects mutations and saves")
     {
         xSemaphoreTakeValue = pdFALSE;
-        REQUIRE_FALSE(config.setData(R"({"aircraftId":"LOST"})", "/api/Config/config.json"));
+        REQUIRE_FALSE(config.setData(R"ini([config]
+aircraftId=LOST
+)ini", "/api/Config/config.ini"));
         REQUIRE_FALSE(config.setData("{}", "/api/Config/SaveBr.json"));
         REQUIRE(config.strValueByPath("", "config", "aircraftId") == "TEST");
         REQUIRE(config.isDirty());
         REQUIRE(flashStore.writes == 0);
-    }
-    SECTION("Web restart requests Idle without writing flash")
-    {
-        REQUIRE(config.setData("{}", "/api/Config/Restart.json"));
-        REQUIRE(systemActions.resets == 1);
-        REQUIRE(systemActions.lastReset == GATAS::DeviceAction::Restart);
-        REQUIRE(flashStore.writes == 0);
-        REQUIRE(config.strValueByPath("", "config", "aircraftId") == "TEST");
-    }
-    SECTION("Web USB boot requests Idle without writing flash")
-    {
-        REQUIRE(config.setData("{}", "/api/Config/UsbBoot.json"));
-        REQUIRE(systemActions.resets == 1);
-        REQUIRE(systemActions.lastReset == GATAS::DeviceAction::UsbBoot);
-        REQUIRE(flashStore.writes == 0);
-    }
-}
-
-class ConfigurationReceiver : public etl::message_router<ConfigurationReceiver, GATAS::GatasConnectTx>
-{
-public:
-    size_t configurationCount = 0;
-    uint8_t bootId = 0;
-    bool dirty = false;
-
-    void on_receive(const GATAS::GatasConnectTx &msg)
-    {
-        REQUIRE(msg.output.usesBluetooth());
-        REQUIRE(msg.length > 0);
-        REQUIRE(msg.cobsMessage.get()[msg.length - 1] == 0);
-        for (size_t index = 0; index + 1 < msg.length; ++index)
-        {
-            REQUIRE(msg.cobsMessage.get()[index] != 0);
-        }
-        uint8_t raw[256] = {};
-        const auto size = decodeCOBS(msg.cobsMessage.get(), msg.length, raw, sizeof(raw));
-        REQUIRE(size >= BinaryMessages::serializeAircraftConfigurationSizeV2().items(0));
-        REQUIRE(raw[0] == BinaryMessages::DataType::AIRCRAFT_CONFIGURATIONS_V2);
-        REQUIRE(raw[13] == GATAS::VERSION_MAJOR);
-        REQUIRE(raw[14] == GATAS::VERSION_MINOR);
-        REQUIRE(raw[15] == GATAS::VERSION_BUGFIX);
-        dirty = (raw[1] & BinaryMessages::AIRCRAFT_CONFIGURATION_DIRTY_FLAG) != 0;
-        bootId = raw[16];
-        ++configurationCount;
-    }
-    void on_receive_unknown(const etl::imessage &) {}
-};
-
-TEST_CASE_METHOD(SemaphoreMockScope, "Configuration broadcasts include current device state", "[device-state]")
-{
-    struct BootIdScope
-    {
-        uint8_t previous = bootId;
-        ~BootIdScope() { bootId = previous; }
-    } bootIdScope;
-
-    uint8_t ram[4096] = {}, flash[4096] = {}, binary[4096] = {};
-    InMemoryStore ramStore(sizeof(ram), ram), binaryStore(sizeof(binary), binary);
-    FaultStore flashStore(sizeof(flash), flash);
-    GATAS::ThreadSafeBus<8> localBus;
-    Config config(localBus, ramStore, flashStore, binaryStore, DEFAULT_GATAS_CONFIG);
-    config.postConstruct();
-    config.start();
-    GATAS::OwnshipState ownshipState;
-    GatasConnect connect(localBus, config, ownshipState);
-    localBus.subscribe(connect);
-    ConfigurationReceiver receiver;
-    localBus.subscribe(receiver);
-    bootId = 7;
-    // The timer stub returns null, but boot ID initialization still runs.
-    connect.postConstruct();
-
-    connect.sendAircraftConfiguration();
-    REQUIRE(receiver.configurationCount == 1);
-    REQUIRE(receiver.bootId == 0x08);
-    REQUIRE_FALSE(receiver.dirty);
-
-    REQUIRE(config.setData(R"({"value":1})", "/api/Config/Other.json"));
-    connect.sendAircraftConfiguration();
-    REQUIRE(receiver.dirty);
-    REQUIRE(receiver.bootId == 0x08);
-
-    REQUIRE(config.setData("{}", "/api/Config/SaveBr.json"));
-    connect.sendAircraftConfiguration();
-    REQUIRE(receiver.configurationCount == 3);
-    REQUIRE_FALSE(receiver.dirty);
-    REQUIRE(receiver.bootId == 0x08);
-
-    SECTION("The retained boot ID advances on restart")
-    {
-        connect.postConstruct();
-        connect.sendAircraftConfiguration();
-        REQUIRE(receiver.bootId == 9);
-    }
-    SECTION("The eight-bit boot ID wraps through zero")
-    {
-        bootId = 255;
-        connect.postConstruct();
-        connect.sendAircraftConfiguration();
-        REQUIRE(receiver.bootId == 0);
-    }
-    SECTION("A failed save is broadcast as unsaved")
-    {
-        REQUIRE(config.setData(R"({"value":2})", "/api/Config/Other.json"));
-        flashStore.failure = FaultStore::Failure::Corrupt;
-        REQUIRE_FALSE(config.setData("{}", "/api/Config/SaveBr.json"));
-        connect.sendAircraftConfiguration();
-        REQUIRE(receiver.dirty);
-        REQUIRE(receiver.bootId == 8);
     }
 }
 
@@ -295,7 +220,9 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Too-small flash cannot damage the complete
     GATAS::ThreadSafeBus<8> localBus;
     Config config(localBus, ramStore, flashStore, binaryStore, DEFAULT_GATAS_CONFIG);
     config.postConstruct();
-    REQUIRE(config.setData(R"({"aircraftId":"KEEP-THIS"})", "/api/Config/config.json"));
+    REQUIRE(config.setData(R"ini([config]
+aircraftId=KEEP-THIS
+)ini", "/api/Config/config.ini"));
     const auto before = std::vector<uint8_t>(ram, ram + ramStore.writtenSize());
     REQUIRE_FALSE(config.setData("{}", "/api/Config/SaveBr.json"));
     REQUIRE(flashStore.writes == 0);
@@ -315,7 +242,7 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     // std::filesystem::path currentDir = std::filesystem::current_path();
     // std::cout << "Current execution directory: " << currentDir << std::endl;
 
-    std::ifstream inputFile("./test.json"); // Open the file
+    std::ifstream inputFile("./test.ini"); // Open the file
     REQUIRE(inputFile.is_open());
 
     inputFile.seekg(0, std::ios::end);
@@ -329,6 +256,7 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     REQUIRE(inputFile.gcount() == fileSize);
 
     permanentStore.write((uint8_t *)buffer.data(), fileSize);
+    permanentStore.write(0);
     Config config(bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG);
     config.postConstruct();
 
@@ -340,30 +268,132 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
         REQUIRE(static_cast<uint32_t>(12345678) == static_cast<uint32_t>(hwConfig.conspicuity.icaoAddress));
         REQUIRE(GATAS::AddressType::OGN == hwConfig.conspicuity.addressType);
         REQUIRE(GATAS::AircraftCategory::SMALL == hwConfig.conspicuity.category);
-        //        REQUIRE ( (hwConfig.privacy == 0) );
+        REQUIRE_FALSE(hwConfig.privacy);
         REQUIRE(4 == hwConfig.protocols.size());
-        REQUIRE(GATAS::DataSource::OGN == hwConfig.protocols[0].dataSource);
-        REQUIRE(GATAS::DataSourceMode::RX_TX == hwConfig.protocols[0].mode);
-        REQUIRE(GATAS::DataSource::ADSLM == hwConfig.protocols[1].dataSource);
-        REQUIRE(GATAS::DataSourceMode::RX_TX == hwConfig.protocols[1].mode);
-        REQUIRE(GATAS::DataSource::ADSLO_HDR == hwConfig.protocols[2].dataSource);
-        REQUIRE(GATAS::DataSourceMode::RX_TX == hwConfig.protocols[2].mode);
-        REQUIRE(GATAS::DataSource::FLARM == hwConfig.protocols[3].dataSource);
-        REQUIRE(GATAS::DataSourceMode::RX_TX == hwConfig.protocols[3].mode);
+        REQUIRE(GATAS::ConspicuityProtocol::OGN == hwConfig.protocols[0].protocol);
+        REQUIRE(GATAS::ProtocolMode::RX_TX == hwConfig.protocols[0].mode);
+        REQUIRE(GATAS::ConspicuityProtocol::ADSL_M_BAND == hwConfig.protocols[1].protocol);
+        REQUIRE(GATAS::ProtocolMode::RX_TX == hwConfig.protocols[1].mode);
+        REQUIRE(GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR == hwConfig.protocols[2].protocol);
+        REQUIRE(GATAS::ProtocolMode::RX_TX == hwConfig.protocols[2].mode);
+        REQUIRE(GATAS::ConspicuityProtocol::FLARM == hwConfig.protocols[3].protocol);
+        REQUIRE(GATAS::ProtocolMode::RX_TX == hwConfig.protocols[3].mode);
     }
 
-    SECTION("Aircraft protocol settings only include tunable sources")
+    SECTION("Aircraft privacy follows the saved setting")
     {
         REQUIRE(config.setData(
-            R"=({"callSign":"XX-XXX","address":12345678,"addressType":"OGN","category":"Small","protocols":["ADSB",{"ADSB":{"mode":"RX"}},"MLAT","ADSL",{"OGN":{"mode":"RX"}}]})=",
-            "/api/Config/aircraft/XX-XXX.json"));
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=12345678
+addressType=OGN
+category=Small
+privacy=true
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
+        REQUIRE(config.gaTasConfig().privacy);
+
+        REQUIRE(config.setData(
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=12345678
+addressType=OGN
+category=Small
+privacy=false
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
+        REQUIRE_FALSE(config.gaTasConfig().privacy);
+    }
+
+    SECTION("Disabled and unrecognized protocol modes never enter the active list")
+    {
+        REQUIRE(config.setData(
+            R"ini([aircraft.XX-XXX]
+address=12345678
+protocols.0.OGN.mode=OFF
+protocols.1.FLARM.mode=
+protocols.2.ADSL.mode=RX_T
+protocols.3.ADSB.mode=OFF
+protocols.4.ADSB.mode=invalid
+protocols.5.FANET.mode=TX
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
+        const auto protocols = config.gaTasConfig().protocols;
+        REQUIRE(protocols.size() == 1);
+        REQUIRE(protocols.front().protocol == GATAS::ConspicuityProtocol::FANET);
+        REQUIRE(protocols.front().isTx());
+        REQUIRE_FALSE(protocols.front().isRx());
+    }
+
+    SECTION("ADSB occupies an RX-only protocol slot")
+    {
+        REQUIRE(config.setData(
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=12345678
+addressType=OGN
+category=Small
+protocols.0.OGN.mode=RX_TX
+protocols.1.ADSL.mode=RX_TX
+protocols.2.FLARM.mode=RX_TX
+protocols.3.FANET.mode=RX_TX
+protocols.4.ADSB.mode=RX_TX
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
+        const auto configured = config.gaTasConfig();
+        REQUIRE(configured.protocols.size() == 6);
+        REQUIRE(configured.protocols.back().protocol == GATAS::ConspicuityProtocol::ADSB);
+        REQUIRE(configured.protocols.back().mode == GATAS::ProtocolMode::RX);
+    }
+
+    SECTION("Aircraft protocol settings include RX-only ADS-B and skip MLAT")
+    {
+        REQUIRE(config.setData(
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=12345678
+addressType=OGN
+category=Small
+protocols.0.ADSB.mode=TX
+protocols.1.ADSB.mode=RX
+protocols.2.MLAT.mode=RX_TX
+protocols.3.ADSL.mode=RX_TX
+protocols.4.OGN.mode=RX
+)ini", "/api/Config/aircraft.XX-XXX.ini"));
 
         const auto protocols = config.gaTasConfig().protocols;
-        REQUIRE(protocols.size() == 3);
-        REQUIRE(protocols[0].dataSource == GATAS::DataSource::ADSLM);
-        REQUIRE(protocols[1].dataSource == GATAS::DataSource::ADSLO_HDR);
-        REQUIRE(protocols[2].dataSource == GATAS::DataSource::OGN);
-        REQUIRE(protocols[2].mode == GATAS::DataSourceMode::RX);
+        REQUIRE(protocols.size() == 4);
+        REQUIRE(protocols[0].protocol == GATAS::ConspicuityProtocol::ADSB);
+        REQUIRE(protocols[0].mode == GATAS::ProtocolMode::RX);
+        REQUIRE(protocols[1].protocol == GATAS::ConspicuityProtocol::ADSL_M_BAND);
+        REQUIRE(protocols[2].protocol == GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR);
+        REQUIRE(protocols[3].protocol == GATAS::ConspicuityProtocol::OGN);
+        REQUIRE(protocols[3].mode == GATAS::ProtocolMode::RX);
+    }
+
+    SECTION("Module and port lists trim spaces and tabs and skip empty fields")
+    {
+        REQUIRE(config.setData("[Modules]\nmodules=[, Ogn1 , ,\tFlarm\t,,]\n", "/api/Config/Modules.ini"));
+        REQUIRE(config.isModuleEnabled("Ogn1"));
+        REQUIRE(config.isModuleEnabled("Flarm"));
+        REQUIRE_FALSE(config.isModuleEnabled("Flarm2"));
+        REQUIRE_FALSE(config.isModuleEnabled(""));
+
+        REQUIRE(config.setData("[GDLoverUDP]\ndefaultPorts=[, 4000 , ,\t4001\t,,]\n", "/api/Config/GDLoverUDP.ini"));
+        REQUIRE(config.valueByPath(-1, "GDLoverUDP", "defaultPorts/0") == 4000);
+        REQUIRE(config.valueByPath(-1, "GDLoverUDP/defaultPorts/1", "") == 4001);
+        REQUIRE(config.valueByPath(-1, "GDLoverUDP", "defaultPorts/2") == -1);
+    }
+
+    SECTION("INI lists require brackets and preserve existing settings on rejection")
+    {
+        REQUIRE(config.setData("[Modules]\nmodules=[Ogn1]\n", "/api/Config/Modules.ini"));
+        REQUIRE_FALSE(config.setData("[Modules]\nmodules=Ogn1,Flarm\n", "/api/Config/Modules.ini"));
+        REQUIRE_FALSE(config.setData("[Modules]\nmodules=\"[Flarm]\"\n", "/api/Config/Modules.ini"));
+        REQUIRE_FALSE(config.setData("[General]\nsignature=250801\n[Modules]\nmodules=[Flarm\n", "/api/Config.ini"));
+        REQUIRE(config.isModuleEnabled("Ogn1"));
+        REQUIRE(config.setData("[Modules]\nmodules=[]\n", "/api/Config/Modules.ini"));
+        REQUIRE_FALSE(config.isModuleEnabled("Ogn1"));
+        REQUIRE_FALSE(config.setData("[GDLoverUDP]\ndefaultPorts=4000\n", "/api/Config/GDLoverUDP.ini"));
+        REQUIRE(config.setData("[GDLoverUDP]\ndefaultPorts=[]\nips=[]\n", "/api/Config/GDLoverUDP.ini"));
+        REQUIRE(config.valueByPath(-1, "GDLoverUDP", "defaultPorts/0") == -1);
+        REQUIRE_FALSE(config.setData("[Radio]\ncapabilities=[[Gfsk868]]\n", "/api/Config/Radio.ini"));
     }
 
     SECTION("Arrays")
@@ -379,47 +409,23 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
         REQUIRE(expect == value);
     }
 
-    SECTION("pinMap")
+    SECTION("hardware configuration getters")
     {
-        SECTION("valid")
-        {
-            GATAS::PinTypeMap map = config.pinMap("Sx1262_1");
-            REQUIRE(map.size() == 4);
-            REQUIRE(map[GATAS::PinType::BUSY] == 13);
-            REQUIRE(map[GATAS::PinType::CS] == 12);
-            REQUIRE(map[GATAS::PinType::DIO1] == 19);
-            REQUIRE(map[GATAS::PinType::SPI] == 0);
-        }
-
-        SECTION("fallback")
-        {
-            GATAS::PinTypeMap map = config.pinMap("AceSpi_1", "AceSpi");
-            REQUIRE(map.size() == 5);
-            REQUIRE(map[GATAS::PinType::CLK] == 2);
-            REQUIRE(map[GATAS::PinType::MOSI] == 3);
-            REQUIRE(map[GATAS::PinType::MISO] == 4);
-            REQUIRE(map[GATAS::PinType::RST] == 5);
-            REQUIRE(map[GATAS::PinType::SPI] == 0);
-        }
-
-        SECTION("No fallback")
-        {
-            GATAS::PinTypeMap map = config.pinMap("AceSpi_0", "AceSpi");
-            REQUIRE(map.size() == 5);
-            REQUIRE(map[GATAS::PinType::CLK] == 12);
-            REQUIRE(map[GATAS::PinType::MOSI] == 13);
-            REQUIRE(map[GATAS::PinType::MISO] == 14);
-            REQUIRE(map[GATAS::PinType::RST] == 15);
-            REQUIRE(map[GATAS::PinType::SPI] == 10);
-        }
-
-        SECTION("NoPort andInvalidPort")
-        {
-            GATAS::PinTypeMap map = config.pinMap("NoPort");
-            REQUIRE((map.size() == 0));
-            map = config.pinMap("InvalidPort");
-            REQUIRE((map.size() == 0));
-        }
+        REQUIRE(config.hasSection("PICO_2RADIO/Lr2021_0"));
+        REQUIRE_FALSE(config.hasSection("PICO_2RADIO/NoPort"));
+        REQUIRE(20 == config.hardwarePin("Lr2021_0", "cs"));
+        REQUIRE(21 == config.hardwarePin("Lr2021_0", "busy"));
+        REQUIRE(1 == config.hardwareSpiDevice("Lr2021_0"));
+        REQUIRE(18 == config.hardwarePin("UbloxM8N", "pps"));
+        REQUIRE(26 == config.hardwarePin("Bmp580", "sda"));
+        REQUIRE(UINT8_MAX == config.hardwareSpiDevice("Bmp280"));
+        REQUIRE(1 == config.hardwareValue(-1, "AceSpi_0", "spiNum"));
+        REQUIRE(26 == config.hardwareValue(-1, "port5", "ledPin"));
+        REQUIRE(UINT8_MAX == config.hardwarePin("NoPort", "sda"));
+        REQUIRE(0 == config.hardwareSpiDevice("Lr2021_2"));
+        REQUIRE(UINT8_MAX == config.hardwareSpiDevice("Lr2021_3"));
+        REQUIRE(19 == config.hardwarePin("L76B", "pps"));
+        REQUIRE(UINT8_MAX == config.hardwarePin("GpsDisabled", "pps"));
     }
 
     SECTION("value by path")
@@ -442,16 +448,23 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
         REQUIRE(config.floatValueByPath(7.5f, "test", "missing") == 7.5f);
     }
 
-    SECTION("Config status includes gatasId")
+    SECTION("Config status includes gatasId and debug mode")
     {
         etl::string<256> output;
         etl::string_stream stream(output);
 
-        config.getData(stream, "/api/Config.json");
+        config.getData(stream, "/api/Config/status.ini");
 
-        JsonDocument status;
-        REQUIRE(deserializeJson(status, output.c_str()) == DeserializationError::Ok);
-        REQUIRE(status["gatasId"].is<uint32_t>());
+        const GATAS::IniDocument status(output);
+        REQUIRE(status.invalidLine() == 0);
+        const auto fields = status.section("status");
+        REQUIRE(fields.get<uint32_t>("gatasId").has_value());
+        REQUIRE(fields.get<bool>("debug").has_value());
+#if GATAS_DEBUG == 1
+        REQUIRE(fields.get<bool>("debug").value());
+#else
+        REQUIRE_FALSE(fields.get<bool>("debug").value());
+#endif
     }
 
     SECTION("Persistent comparison survives store rewind")
@@ -476,8 +489,12 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
 
     SECTION("BLE aircraft selection survives a warm restart without saving flash")
     {
-        REQUIRE(config.setData(R"({"callSign":"YY-YYY","address":10994642,"addressType":"FLARM","category":"Small"})",
-            "/api/Config/aircraft/YY-YYY.json"));
+        REQUIRE(config.setData(R"ini([aircraft.YY-YYY]
+callSign=YY-YYY
+address=10994642
+addressType=FLARM
+category=Small
+)ini", "/api/Config/aircraft.YY-YYY.ini"));
         config.on_receive(GATAS::SelectAircraftRequestMsg{10994642});
         REQUIRE(config.gaTasConfig().conspicuity.icaoAddress == 10994642);
         REQUIRE_FALSE(config.persistentMatchesVolatile());
@@ -497,33 +514,38 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
         REQUIRE(coldBoot.persistentMatchesVolatile());
     }
 
-#if GATAS_DEBUG == 1
     SECTION("Erase stored configuration")
     {
-        REQUIRE(config.setData("{}", "/api/Config/EraseBr.json") == true);
+        REQUIRE(config.setData("[testValue]\nvalue=123\n", "/api/Config/testValue.ini"));
+        REQUIRE(config.setData("{}", "/api/Config/SaveBr.json"));
+        REQUIRE(config.setData("[testValue]\nvalue=456\n", "/api/Config/testValue.ini"));
 
-        for (auto value : pstore)
-        {
-            REQUIRE(value == 0xFF);
-        }
+#if GATAS_DEBUG == 1
+        REQUIRE(config.setData("{}", "/api/Config/EraseBr.json"));
+        REQUIRE(std::all_of(std::begin(pstore), std::end(pstore), [](uint8_t byte) { return byte == 0xFF; }));
+        REQUIRE(std::all_of(std::begin(vstore), std::end(vstore), [](uint8_t byte) { return byte == 0xFF; }));
+        REQUIRE(volatileStore.writtenSize() == 0);
 
-        for (auto value : vstore)
-        {
-            REQUIRE(value == 0xFF);
-        }
-
-        REQUIRE(config.valueByPath(1, "signature", "") == 250801);
-    }
+        Config restartedConfig(bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG);
+        REQUIRE(restartedConfig.postConstruct() == GATAS::PostConstruct::OK);
+        REQUIRE(restartedConfig.valueByPath(0, "signature", "") == GATAS_FLASH_SIGNATURE);
+        REQUIRE(restartedConfig.valueByPath(0, "testValue", "value") == 0);
+#else
+        REQUIRE_FALSE(config.setData("{}", "/api/Config/EraseBr.json"));
+        REQUIRE(config.valueByPath(0, "testValue", "value") == 456);
+        REQUIRE(pstore[0] == '[');
+        REQUIRE(vstore[0] == '[');
 #endif
+    }
 
-    SECTION("Invalid JSON does not partially overwrite an aircraft")
+    SECTION("Invalid INI does not partially overwrite an aircraft")
     {
         REQUIRE(config.valueByPath(0, "aircraft/XX-XXX", "address") == 12345678);
         REQUIRE(config.strValueByPath("", "aircraft/XX-XXX", "category") == "Small");
 
         const etl::string_view partialAircraft =
-            R"=({"callSign":"XX-XXX","address":109,"addressType":"FLARM","category":)=";
-        REQUIRE(config.setData(partialAircraft, "/api/Config/aircraft/XX-XXX.json") == false);
+            "[aircraft.XX-XXX]\ncallSign=XX-XXX\naddress=109\ncategory";
+        REQUIRE(config.setData(partialAircraft, "/api/Config/aircraft.XX-XXX.ini") == false);
 
         REQUIRE(config.valueByPath(0, "aircraft/XX-XXX", "address") == 12345678);
         REQUIRE(config.strValueByPath("", "aircraft/XX-XXX", "addressType") == "OGN");
@@ -533,8 +555,19 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     SECTION("A complete aircraft update is applied atomically")
     {
         const etl::string_view aircraft =
-            R"=({"callSign":"XX-XXX","address":10994641,"addressType":"FLARM","category":"Surface Vehicle","privacy":0,"noTrack":0,"protocols":["OGN","FLARM_TX","ADSL","FANET"]})=";
-        REQUIRE(config.setData(aircraft, "/api/Config/aircraft/XX-XXX.json") == true);
+            R"ini([aircraft.XX-XXX]
+callSign=XX-XXX
+address=10994641
+addressType=FLARM
+category=Surface Vehicle
+privacy=0
+noTrack=0
+protocols.0.OGN.mode=RX_TX
+protocols.1.FLARM.mode=TX
+protocols.2.ADSL.mode=RX_TX
+protocols.3.FANET.mode=RX_TX
+)ini";
+        REQUIRE(config.setData(aircraft, "/api/Config/aircraft.XX-XXX.ini") == true);
 
         REQUIRE(config.valueByPath(0, "aircraft/XX-XXX", "address") == 10994641);
         REQUIRE(config.strValueByPath("", "aircraft/XX-XXX", "addressType") == "FLARM");
@@ -544,18 +577,41 @@ TEST_CASE_METHOD(SemaphoreMockScope, "Fully Configured", "[single-file]")
     SECTION("A new aircraft can be created atomically")
     {
         REQUIRE(config.setData(
-                    R"=({"callSign":"BROKEN","address":)=",
-                    "/api/Config/aircraft/BROKEN.json") == false);
+                    "[aircraft.BROKEN]\naddress",
+                    "/api/Config/aircraft.BROKEN.ini") == false);
         REQUIRE(config.strValueByPath("missing", "aircraft/BROKEN", "callSign") == "missing");
 
         const etl::string_view aircraft =
-            R"=({"callSign":"TEST-1","address":1193046,"addressType":"OGN","category":"Small","privacy":0,"noTrack":0,"protocols":[{"OGN":{"mode":"RX"}}]})=";
-        REQUIRE(config.setData(aircraft, "/api/Config/aircraft/TEST-1.json") == true);
+            R"ini([aircraft.TEST-1]
+callSign=TEST-1
+address=1193046
+addressType=OGN
+category=Small
+privacy=0
+noTrack=0
+protocols.0.OGN.mode=RX
+)ini";
+        REQUIRE(config.setData(aircraft, "/api/Config/aircraft.TEST-1.ini") == true);
 
         REQUIRE(config.valueByPath(0, "aircraft/TEST-1", "address") == 1193046);
         REQUIRE(config.strValueByPath("", "aircraft/TEST-1", "callSign") == "TEST-1");
         REQUIRE(config.strValueByPath("", "aircraft/TEST-1", "addressType") == "OGN");
         REQUIRE(config.strValueByPath("", "aircraft/TEST-1", "category") == "Small");
+    }
+
+    SECTION("Whole-file upload validates before replacing the retained image")
+    {
+        std::string text = "[General]\nsignature=250801\n[config]\naircraftId=XX-XXX\n#";
+        text.resize(sizeof(vstore) - 1, 'x');
+        REQUIRE(config.setData(text.c_str(), "/api/Config.ini"));
+        REQUIRE(volatileStore.writtenSize() == sizeof(vstore));
+        REQUIRE(std::memcmp(vstore, text.data(), text.size()) == 0);
+        REQUIRE_FALSE(config.setData((text + "x").c_str(), "/api/Config.ini"));
+        REQUIRE_FALSE(config.setData("[General]\nsignature=250802\n", "/api/Config.ini"));
+        REQUIRE_FALSE(config.setData("[config]\na=x\n[a]\nx=y\n", "/api/Config/config.ini"));
+        REQUIRE(std::memcmp(vstore, text.data(), text.size()) == 0);
+        REQUIRE(config.setData("[config]\naircraftId=TEST\n", "/api/Config/config.ini"));
+        REQUIRE(config.strValueByPath("", "config", "aircraftId") == "TEST");
     }
 }
 
@@ -569,7 +625,7 @@ TEST_CASE("Config GATAS::PostConstruct", "[single-file]")
     InMemoryStore binaryStore{4096, btore};
     InMemoryStore permanentStore{4096, pstore};
 
-    const uint8_t WRONG[] = "INIT WRONG";
+    const uint8_t WRONG[] = R"({"signature":250801,"config":{"aircraftId":"LEGACY"}})";
     permanentStore.write(WRONG, sizeof(WRONG));
 
     SECTION("Default if stores are wrong")
@@ -578,6 +634,8 @@ TEST_CASE("Config GATAS::PostConstruct", "[single-file]")
         Config testCfg{bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG};
         REQUIRE(testCfg.postConstruct() == GATAS::PostConstruct::OK);
         REQUIRE(250801 == testCfg.valueByPath(1, "signature", ""));
+        REQUIRE(testCfg.strValueByPath("missing", "config", "aircraftId") == "missing");
+        REQUIRE(std::memcmp(pstore, WRONG, sizeof(WRONG)) == 0);
         REQUIRE(testCfg.internalStore()->magic == GATAS::BinaryStore::MAGIC);
         REQUIRE(testCfg.internalStore()->gatasId == 1234);
     }
@@ -612,7 +670,9 @@ TEST_CASE("Compact device actions reuse configuration save and Idle reset routes
     Config config(localBus, ramStore, flashStore, binaryStore, DEFAULT_GATAS_CONFIG);
     REQUIRE(config.postConstruct() == GATAS::PostConstruct::OK);
     config.start();
-    REQUIRE(config.setData(R"({"value":1})", "/api/Config/Other.json"));
+    REQUIRE(config.setData(R"ini([Other]
+value=1
+)ini", "/api/Config/Other.ini"));
     REQUIRE(config.isDirty());
 
     SECTION("Save clears dirty state and writes the current configuration")

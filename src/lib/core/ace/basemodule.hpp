@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "constants.hpp"
 #include "models.hpp"
 #include "semaphoreguard.hpp"
@@ -16,7 +18,6 @@
 
 /* Vendor. */
 #include "etl/unordered_map.h"
-#include "etl/map.h"
 #include "etl/array.h"
 #include "etl/string.h"
 #include "etl/message_bus.h"
@@ -31,7 +32,9 @@ const char *postConstructToString(GATAS::PostConstruct reason);
 class Configuration;
 class BaseModule
 {
+public:
     static constexpr uint8_t MAX_MODULES = 40;
+private:
     // Mutex to be used during load/unloading and changes in interrupts
     inline static SemaphoreHandle_t baseMutex = nullptr;
     inline static GATAS::GlobalPoolConfiguration globalPool;
@@ -50,8 +53,13 @@ public:
     struct ModuleStatus
     {
         GATAS::PostConstruct result;
-        bool hwCheck;
         BaseModule *module;
+    };
+
+    struct ModuleDefinition
+    {
+        etl::string_view name;
+        bool hwCheck;
     };
 
 private:
@@ -68,8 +76,8 @@ private:
     };
     inline static etl::unordered_map<uint8_t, BaseModule::pinInterruptHandler, 8> pinInterruptHandlers;
 
-    using ModuleLoadMap = etl::map<const etl::string_view, ModuleStatus, MAX_MODULES /*, CharPtrComparator*/>;
-    inline static ModuleLoadMap moduleLoaderMap;
+    inline static etl::span<const ModuleDefinition> definitions;
+    inline static etl::array<ModuleStatus, MAX_MODULES> statuses{};
 
     etl::imessage_bus &bus;
     const etl::string_view moduleName;
@@ -79,14 +87,46 @@ public:
 
     virtual ~BaseModule()
     {
-        BaseModule::moduleLoaderMap[moduleName].module = nullptr;
+        for (auto &status : statuses)
+        {
+            if (status.module == this)
+            {
+                status = {};
+            }
+        }
     }
 
     static BaseModule *moduleByName(const BaseModule &that, const etl::string_view requesting);
 
-    static void registerModule(const etl::string_view name, bool hwCheck)
+    // The table must have static storage. Only the matching statuses change at runtime.
+    template <size_t N>
+    static void registerModules(const etl::array<ModuleDefinition, N> &table)
     {
-        moduleLoaderMap[name] = {GATAS::PostConstruct::NA, hwCheck, nullptr};
+        static_assert(N <= MAX_MODULES, "Module table exceeds the registry capacity");
+        definitions = {table.data(), N};
+        statuses.fill({});
+    }
+
+    static etl::span<const ModuleDefinition> registeredModules()
+    {
+        return definitions;
+    }
+
+    static const ModuleStatus &moduleStatus(size_t index)
+    {
+        return statuses[index];
+    }
+
+    static size_t moduleIndex(etl::string_view name)
+    {
+        for (size_t i = 0; i < definitions.size(); ++i)
+        {
+            if (definitions[i].name == name)
+            {
+                return i;
+            }
+        }
+        return definitions.size();
     }
 
     static SemaphoreGuard<> lockSharedMutex(uint32_t waitMs = portMAX_DELAY)
@@ -99,24 +139,23 @@ public:
         return globalPool;
     }
 
-    /**
-     * Set the final evaluation of the module. b
-     */
-    static void setModuleStatus(const etl::string_view name, BaseModule *base)
+    static void setModuleStatus(etl::string_view name, BaseModule *base)
     {
-        moduleLoaderMap[name].result = GATAS::PostConstruct::OK;
-        moduleLoaderMap[name].module = base;
-    }
-    static void setModuleStatus(const etl::string_view name, GATAS::PostConstruct result)
-    {
-        GATAS_ASSERT(result != GATAS::PostConstruct::OK, "setModuleStatus(const etl::string_view name, BaseModule *base) to set OK status!");
-        moduleLoaderMap[name].result = result;
-        moduleLoaderMap[name].module = nullptr;
+        const auto i = moduleIndex(name);
+        if (i < definitions.size())
+        {
+            statuses[i] = {GATAS::PostConstruct::OK, base};
+        }
     }
 
-    static const ModuleLoadMap &registeredModules()
+    static void setModuleStatus(etl::string_view name, GATAS::PostConstruct result)
     {
-        return moduleLoaderMap;
+        GATAS_ASSERT(result != GATAS::PostConstruct::OK, "Successful modules require an instance");
+        const auto i = moduleIndex(name);
+        if (i < definitions.size())
+        {
+            statuses[i] = {result, nullptr};
+        }
     }
 
     // Called after construction but before running
@@ -147,7 +186,7 @@ public:
     }
 
     /**
-     * get any data out of a module. THis will usually show some internal informatoion about an module
+     * get any data out of a module. THis will usually show some internal informatoion about an module, not used for any usage outside teh UI
      *
      * @param stream the string stream to store data. Usually JSON is used for this unless there is a good reason to use some other format
      * @param path the path to the data
@@ -207,19 +246,6 @@ public:
     void unregisterPinInterrupt(uint8_t pin);
 };
 
-/**
- * Object that can provide NMEA Strings.
- * You can use this to make a TCP socket or Serial provider that just passes them into a StringHandler
- */
-class BinaryReceiver : public BaseModule
-{
-public:
-    BinaryReceiver(etl::imessage_bus &bus, const etl::string_view name) : BaseModule(bus, name)
-    {
-    }
-    virtual void receiveBinary(const uint8_t *data, uint8_t length) = 0;
-};
-
 class RtcModule : public BaseModule
 {
 public:
@@ -275,6 +301,8 @@ public:
 
     virtual ~Radio() = default;
     virtual uint8_t radio() const = 0;
+    virtual bool supportsRx(GATAS::RadioCapability capability) const = 0;
+    virtual bool supportsTx(GATAS::RadioCapability capability) const = 0;
 };
 
 class Configuration : public BaseModule
@@ -288,14 +316,27 @@ public:
     virtual ~Configuration() = default;
 
     virtual const GATAS::Config::GaTasConfiguration gaTasConfig() const = 0;
-    virtual const GATAS::PinTypeMap pinMap(const etl::string_view moduleName, const etl::string_view fallback = etl::string_view()) const = 0;
+    virtual bool hasSection(etl::string_view path) const = 0;
 
     virtual bool deleteData(const etl::string_view fullPath) = 0;
-    virtual int valueByPath(int defaultValue, const etl::string_view pathToValue, const etl::string_view key) const = 0;
-    int valueByPath(int defaultValue, const etl::string_view pathToValue) const
+    virtual int32_t valueByPath(int32_t defaultValue, const etl::string_view pathToValue, const etl::string_view key) const = 0;
+    int32_t valueByPath(int32_t defaultValue, const etl::string_view pathToValue) const
     {
         return valueByPath(defaultValue, pathToValue, "");
     };
+
+    etl::optional<int32_t> valueByPathMinMax(int32_t defaultValue, int32_t minimum, int32_t maximum,
+                                             const etl::string_view pathToValue, const etl::string_view key) const
+    {
+        // Check the resolved value so an out-of-range default can signal a missing setting.
+        const int32_t value = valueByPath(defaultValue, pathToValue, key);
+        return value < minimum || value > maximum ? etl::optional<int32_t>{} : etl::optional<int32_t>{value};
+    }
+    etl::optional<int32_t> valueByPathMinMax(int32_t defaultValue, int32_t minimum, int32_t maximum,
+                                             const etl::string_view pathToValue) const
+    {
+        return valueByPathMinMax(defaultValue, minimum, maximum, pathToValue, "");
+    }
 
     virtual float floatValueByPath(float defaultValue, const etl::string_view pathToValue, const etl::string_view key) const = 0;
     float floatValueByPath(float defaultValue, const etl::string_view pathToValue) const
@@ -312,6 +353,62 @@ public:
     const GATAS::ConfigString strValueByPath(const etl::string_view defaultValue, const etl::string_view pathToValue) const
     {
         return strValueByPath(defaultValue, pathToValue, "");
+    }
+
+    // Hardware settings live in the profile selected by [hardware].
+    GATAS::ConfigString hardwarePath(etl::string_view module) const
+    {
+        auto path = strValueByPath("", "hardware", "type");
+        if (path.empty() || path.is_truncated())
+        {
+            return {};
+        }
+        path.append("/");
+        path.append(module);
+        if (path.is_truncated())
+        {
+            return {};
+        }
+        return path;
+    }
+
+    int32_t hardwareValue(int32_t fallback, etl::string_view module, etl::string_view key) const
+    {
+        const auto path = hardwarePath(module);
+        return path.empty() ? fallback : valueByPath(fallback, path, key);
+    }
+
+    etl::optional<int32_t> hardwareValueMinMax(int32_t fallback, int32_t minimum, int32_t maximum,
+                                               etl::string_view module, etl::string_view key) const
+    {
+        const auto path = hardwarePath(module);
+        return path.empty() ? (fallback >= minimum && fallback <= maximum ? etl::optional<int32_t>{fallback} : etl::optional<int32_t>{})
+                            : valueByPathMinMax(fallback, minimum, maximum, path, key);
+    }
+
+    uint8_t hardwarePin(etl::string_view module, etl::string_view key) const
+    {
+        const auto value = hardwareValueMinMax(UINT8_MAX, 0, UINT8_MAX - 1, module, key);
+        return value ? static_cast<uint8_t>(*value) : UINT8_MAX;
+    }
+
+    uint8_t hardwareSpiDevice(etl::string_view module) const
+    {
+        const auto path = hardwarePath(module);
+        if (path.empty())
+        {
+            return UINT8_MAX;
+        }
+        const auto name = strValueByPath("", path, "spiDevice");
+        if (name == "AceSpi_0")
+        {
+            return 0;
+        }
+        if (name == "AceSpi_1")
+        {
+            return 1;
+        }
+        return UINT8_MAX;
     }
 
     /**

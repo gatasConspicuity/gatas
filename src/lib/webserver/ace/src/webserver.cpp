@@ -1,7 +1,8 @@
 #include "../webserver.hpp"
+#include "etl/map.h"
 
 /* System. */
-#include <stdio.h>
+#include <cstdio>
 
 /* LWIP. */
 #include "lwipopts.h"
@@ -26,7 +27,18 @@ inline etl::map<uint32_t, uint32_t, 4> captiveCheck;
 
 /* Other consts */
 constexpr etl::string_view X_GATAS_METHOD_DELETE = "X-Method: DELETE"; // Custom HTTP header for method intent
-constexpr size_t MAX_POST_BODY_SIZE = 1024;
+constexpr size_t MAX_POST_BODY_SIZE = GATAS::CONFIG_TEXT_CAPACITY;
+constexpr etl::string_view iniHeader = "HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                                       "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+constexpr etl::string_view iniBusyResponse = "HTTP/1.0 429 Too Many Requests\r\n"
+                                             "Content-Type: text/plain; charset=utf-8\r\n"
+                                             "Retry-After: 1\r\nConnection: close\r\n\r\n"
+                                             "Configuration is busy; retry shortly.\n";
+
+// lwIP serializes these callbacks in its core context. Keep one response alive
+// until fs_close_custom so another connection cannot overwrite its contents.
+static char iniResponseBuffer[GATAS::CONFIG_TEXT_CAPACITY + iniHeader.size() + 1];
+static bool iniResponseInUse = false;
 
 static struct RequestContext_t
 {
@@ -68,15 +80,12 @@ err_t httpd_post_begin(void *connection, const char *uri, const char *http_reque
     }
 
     *post_auto_wnd = 1; // Must be set to 1
-    requestContext =
-        {
-            .connection = connection,
-            .uri = uri,
-            .method = RequestContext_t::POST,
-            .buffer = {},
-            .bufferPosition = 0,
-            .expectedContentLength = content_len > 0 ? static_cast<size_t>(content_len) : 0,
-            .failed = content_len <= 0 || static_cast<size_t>(content_len) >= sizeof(requestContext.buffer)};
+    requestContext.connection = connection;
+    requestContext.uri = uri;
+    requestContext.method = RequestContext_t::POST;
+    requestContext.bufferPosition = 0;
+    requestContext.expectedContentLength = content_len > 0 ? static_cast<size_t>(content_len) : 0;
+    requestContext.failed = content_len <= 0 || static_cast<size_t>(content_len) >= sizeof(requestContext.buffer);
 
     // LWiP doesn't handle DELETE requests, so the Frontend must add this as a header to indicate a DELETE request within a POST
     if (sv_http_request.find(X_GATAS_METHOD_DELETE) != etl::string_view::npos)
@@ -147,7 +156,7 @@ void httpd_post_finished(void *connection, char *response_uri, u16_t response_ur
             {
                 // Null terminate the buffer, httpd_post_receive_data ensures there is room.
                 requestContext.buffer[requestContext.bufferPosition] = '\0';
-                requestSucceeded = configModule->setData(requestContext.buffer, requestContext.uri);
+                requestSucceeded = configModule->setData({requestContext.buffer, requestContext.bufferPosition}, requestContext.uri);
             }
             else if (requestContext.method == RequestContext_t::DELETE)
             {
@@ -220,7 +229,7 @@ int fs_open_custom(fs_file *file, const char *name)
     auto path = CoreUtils::parsePath(pathString);
 
     // Test if this is an request for api data requests
-    if (path.size() == 0)
+    if (path.size() < 3)
     {
         return 0;
     }
@@ -233,7 +242,8 @@ int fs_open_custom(fs_file *file, const char *name)
     // }
 
     // GaTas API calls
-    if (path.back() != "json" || path.front() != "api")
+    const bool ini = path[1] == "Config" && path.back() == "ini";
+    if ((!ini && path.back() != "json") || path.front() != "api")
     {
         return 0;
     }
@@ -245,12 +255,36 @@ int fs_open_custom(fs_file *file, const char *name)
     }
 
     memset(file, 0, sizeof(fs_file));
-    file->pextension = mem_malloc(Webserver::MAX_CONTENT_SIZE + 1);
+    if (ini && iniResponseInUse)
+    {
+        file->data = iniBusyResponse.data();
+        file->len = iniBusyResponse.size();
+        file->index = file->len;
+        file->flags = FS_FILE_FLAGS_HEADER_INCLUDED;
+        return 1;
+    }
+
+    const auto responseCapacity = ini ? GATAS::CONFIG_TEXT_CAPACITY + iniHeader.size() : Webserver::MAX_CONTENT_SIZE;
+    if (ini)
+    {
+        iniResponseInUse = true;
+        file->pextension = iniResponseBuffer;
+        file->flags = FS_FILE_FLAGS_HEADER_INCLUDED;
+    }
+    else
+    {
+        file->pextension = mem_malloc(responseCapacity + 1);
+    }
+
     if (file->pextension)
     {
         // Get the response and get it's size in the large buffer first
-        etl::string_ext response((char *)file->pextension, Webserver::MAX_CONTENT_SIZE);
+        etl::string_ext response((char *)file->pextension, responseCapacity);
         etl::string_stream stream(response);
+        if (ini)
+        {
+            stream << iniHeader;
+        }
         module->getData(stream, pathString);
 
         file->data = (const char *)file->pextension;
@@ -270,7 +304,14 @@ void fs_close_custom(fs_file *file)
 {
     if (file && file->pextension)
     {
-        mem_free(file->pextension);
+        if (file->pextension == iniResponseBuffer)
+        {
+            iniResponseInUse = false;
+        }
+        else
+        {
+            mem_free(file->pextension);
+        }
         file->pextension = nullptr;
     }
 }
@@ -292,17 +333,17 @@ int fs_read_custom(struct fs_file *file, char *buffer, int count)
 void Webserver::getData(etl::string_stream &stream, const etl::string_view path) const
 {
     (void)path;
-    const auto registeredModules = BaseModule::registeredModules();
+    const auto modules = BaseModule::registeredModules();
     stream << "{";
     stream << "\"modules\":{";
 
-    for (auto it = registeredModules.cbegin(); it != registeredModules.cend(); it++)
+    for (size_t i = 0; i < modules.size(); ++i)
     {
-        stream << "\"" << it->first << "\": {\"poststatus\": " << (uint8_t)(it->second.result) << "}";
-        if (etl::next(it) != registeredModules.cend())
+        if (i)
         {
             stream << ",";
         }
+        stream << "\"" << modules[i].name << "\": {\"poststatus\": " << static_cast<uint8_t>(BaseModule::moduleStatus(i).result) << "}";
     }
     stream << "}";
     stream << ",\"memAlloc:err\":" << statistics.memAllocErr;

@@ -1,13 +1,13 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "ace/constants.hpp"
 #include "ace/basemodule.hpp"
 #include "ace/coreutils.hpp"
 #include "ace/spinlockguard.hpp"
 #include "ace/messages.hpp"
-#include "ace/datasourcetimestatstable.hpp"
+#include "ace/protocoltimestatstable.hpp"
 
 #include "etl/map.h"
 #include "etl/queue_spsc_atomic.h"
@@ -53,7 +53,7 @@ private:
     TaskHandle_t taskHandle = nullptr;
     FANET::Protocol protocol;
     SemaphoreHandle_t mutex = nullptr;
-    GATAS::DataSourceTimeStatsTable<3> datasourceTimeStats;
+    GATAS::ConspicuityProtocolTimeStatsTable<3> protocolTimeStats;
 
     uint8_t radioNo = 0;
     uint32_t distanceIgnore;
@@ -71,8 +71,9 @@ public:
     FanetAce(etl::imessage_bus &bus, const Configuration &config, const GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME), protocol(this), distanceIgnore(DEFAULT_IGNORE_DISTANCE), ownshipState(ownshipState_), gaTasConfiguration(CoreUtils::sharedSpinLock(), config.gaTasConfig())
     {
         protocol.ownAddress(FANET::Address{config.gaTasConfig().conspicuity.icaoAddress});
-        uint32_t di = config.valueByPath(DEFAULT_IGNORE_DISTANCE, NAME, "distanceIgnore");
-        distanceIgnore = etl::clamp(di, static_cast<uint32_t>(0), MAX_IGNORE_DISTANCE);
+        const int32_t configuredDistance = config.valueByPath(DEFAULT_IGNORE_DISTANCE, NAME, "distanceIgnore");
+        distanceIgnore = static_cast<uint32_t>(etl::clamp(configuredDistance, int32_t{0},
+                                                          static_cast<int32_t>(MAX_IGNORE_DISTANCE)));
     }
 
     virtual ~FanetAce() = default;

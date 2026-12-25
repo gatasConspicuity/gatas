@@ -1,9 +1,51 @@
-#include <stdio.h>
+#include <cstdio>
+#include <cstring>
+#include <etl/bit_stream.h>
 
 #include "ace/debug.hpp"
 #include "ace/semaphoreguard.hpp"
 #include "ace/spinlockguard.hpp"
 #include "../adsbdecoder.hpp"
+#include "../errorCorrect.hpp"
+
+namespace
+{
+#ifdef GATAS_MODE_S
+    constexpr bool classifyModeS = true;
+#else
+    constexpr bool classifyModeS = false;
+#endif
+
+    bool freshOwnship(uint32_t timestamp)
+    {
+        const uint32_t now = CoreUtils::timeUs32();
+        return timestamp && now - timestamp <= GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US;
+    }
+
+    // MB has no explicit BDS code. Reject inconsistent status/data pairs and
+    // reserved fields, but even a plausible 4,0 reply remains unverified.
+    etl::optional<uint16_t> commBSetting(const uint8_t *mb)
+    {
+        etl::bit_stream_reader bits(mb, 7, etl::endian::big);
+        const auto consistent = [&](uint8_t width)
+        {
+            const bool available = bits.read_unchecked<bool>();
+            const auto value = bits.read_unchecked<uint16_t>(width);
+            return available || value == 0;
+        };
+        if (!consistent(12) || !consistent(12) || !bits.read_unchecked<bool>())
+        {
+            return etl::nullopt;
+        }
+        const auto pressure = bits.read_unchecked<uint16_t>(12);
+        if (pressure < 1000 || pressure > 3000 || bits.read_unchecked<uint8_t>(8) != 0 ||
+            !consistent(3) || bits.read_unchecked<uint8_t>(2) != 0 || !consistent(2))
+        {
+            return etl::nullopt;
+        }
+        return static_cast<uint16_t>(8000 + pressure);
+    }
+}
 
 GATAS::PostConstruct ADSBDecoder::postConstruct()
 {
@@ -13,8 +55,9 @@ GATAS::PostConstruct ADSBDecoder::postConstruct()
         return GATAS::PostConstruct::MUTEX_ERROR;
     }
     GATAS_REGISTER_MUTEX(mutex, "ADSBDecoder_mutex");
-    state.fix_errors = false;
+    GATAS_INFO("1090 MHz whole preamble: %s", classifyModeS ? "MODE_S" : "DF17 tracking");
     mode_s_init(&state);
+    state.fix_errors = false;
     ignoredAirplanes.clear();
     adsbDataCollector.clear();
     return GATAS::PostConstruct::OK;
@@ -27,40 +70,236 @@ void ADSBDecoder::start()
 
 void ADSBDecoder::getConfiguration(const Configuration &config)
 {
-    filterAbove = config.valueByPath(true, NAME, "filterAbove");
-    filterBelow = config.valueByPath(true, NAME, "filterBelow");
+    const auto aircraft = config.gaTasConfig().conspicuity;
+    const auto address = aircraft.addressType == GATAS::AddressType::ICAO && !aircraft.groundStation &&
+                         aircraft.icaoAddress < 0xffffff ? aircraft.icaoAddress : 0U;
+    ownIcao = address;
+    filterAbove = config.valueByPath(1'500, NAME, "filterAbove");
+    filterBelow = config.valueByPath(1'500, NAME, "filterBelow");
 }
 
 void ADSBDecoder::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
-    if (msg.moduleName == ADSBDecoder::NAME)
+    if (msg.moduleName == Configuration::NAME || msg.moduleName == ADSBDecoder::NAME)
     {
-        getConfiguration(msg.config);
+        if (auto guard = SemaphoreGuard(100, mutex))
+        {
+            getConfiguration(msg.config);
+        }
     }
 }
 
-void ADSBDecoder::receiveBinary(const uint8_t *data, uint8_t length)
+void ADSBDecoder::on_receive(const GATAS::RadioRxMsg &msg)
 {
-    processAdsbData(data, length);
+    processAdsbData(msg);
 }
 
-void ADSBDecoder::on_receive(const GATAS::ADSBMessageBinMsg &msg)
+void ADSBDecoder::on_receive(const GATAS::RadioRxManchesterMsg &msg)
 {
-    processAdsbData(msg.data, msg.length);
+    if (msg.protocol != GATAS::ConspicuityProtocol::ADSB || msg.ingress != GATAS::TrafficIngress::Transceiver)
+    {
+        processAdsbData(msg, msg.errorSpan());
+        return;
+    }
+    const auto start = CoreUtils::timeUs32Raw();
+    processAdsbData(msg, msg.errorSpan());
+    const uint32_t elapsed = CoreUtils::timeUs32Raw() - start;
+    SpinlockGuard guard(CoreUtils::sharedSpinLock());
+    modeS.decodeUs += elapsed;
+    modeS.maxDecodeUs = etl::max(modeS.maxDecodeUs, elapsed);
 }
 
-void ADSBDecoder::processAdsbData(const uint8_t *data, uint8_t length)
+void ADSBDecoder::ownAltitude(int32_t feet)
 {
-    (void)length;
-    mode_s_msg mm;
-    // Two phase decoder to first decode the address.. when not in ignoredAirplanes continue decoding
-    mode_s_decode_phase1(&state, &mm, data);
+    // The reply carries pressure altitude only. Use a recent GNSS height so a stale fix cannot skew the offset.
+    const auto fix = ownshipState.location.load();
+    if (feet != MODE_S_INVALID_ALTITUDE && freshOwnship(fix.timestamp))
+    {
+        ownshipState.setPressureOffset(feet * FT_TO_M - fix.ellipseHeight, GATAS::PressureSource::ADSBOwnship);
+        getBus().receive(GATAS::BarometricPressureMsg{});
+    }
+}
 
-    if (mm.msgtype != 17 && mm.msgtype != 5 && mm.msgtype != 21)
+void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors)
+{
+    ++statistics.framesReceived;
+    statistics.transceiverFramesReceived += msg.ingress == GATAS::TrafficIngress::Transceiver;
+    struct FrameAccounting
+    {
+        uint32_t &processed;
+        uint32_t &dropped;
+        bool completed = false;
+
+        void markProcessed()
+        {
+            ++processed;
+            completed = true;
+        }
+
+        ~FrameAccounting()
+        {
+            if (!completed)
+            {
+                ++dropped;
+            }
+        }
+    } accounting{statistics.framesProcessed, statistics.framesDropped};
+
+    const auto *data = msg.frame.get();
+    const auto length = msg.lengthBytes;
+    if (msg.protocol != GATAS::ConspicuityProtocol::ADSB || data == nullptr ||
+        (length != 7 && length != GATAS::MAX_MODE_S_MESSAGE_LENGTH))
     {
         return;
     }
 
+    const bool radio = msg.ingress == GATAS::TrafficIngress::Transceiver && errors.size() == length;
+    int8_t repair = -1;
+    // Only flagged bits can be corrected. Keep candidates with a damaged DF field.
+    uint8_t correctedData[GATAS::MAX_MODE_S_MESSAGE_LENGTH];
+    const uint8_t differingBits = (data[0] ^ (17u << 3)) & 0xf8;
+    if (length == sizeof(correctedData) && !errors.empty() && (differingBits & ~errors[0]) == 0)
+    {
+        std::memcpy(correctedData, data, length);
+        repair = ADSB::Correct(etl::span<uint8_t>(correctedData, length), errors);
+        if (repair > 0)
+        {
+            ++statistics.correctedFrames;
+            data = correctedData;
+        }
+    }
+
+    // A fixed capture always spans 112 bits. For short replies the second
+    // half is unrelated RF energy. Only CRC-confirmed DF17 repair may
+    // override an unreliable header. Never correct address-parity replies.
+    const uint8_t df = data[0] >> 3;
+    if (radio && classifyModeS)
+    {
+        const size_t bytes = df < 16 ? 7 : 14;
+        const bool badHeader = (errors[0] & 0xf8) != 0 && repair < 0;
+        const bool truncated = length < bytes;
+        bool damaged = false;
+        for (size_t i = 0; i < length && i < bytes; ++i)
+        {
+            damaged |= errors[i] != 0;
+        }
+        // DF4/20 carry address parity, not a plain CRC. Only accept the
+        // configured ICAO and AC13 feet with Q=1 (the supported libmodes form).
+        if (!damaged && !truncated && (df == 4 || df == 20) && (data[3] & 0x50) == 0x10)
+        {
+            const auto own = ownIcao;
+            if (own && ADSB::packetSyndrome({data, bytes}) == own)
+            {
+                mode_s_msg reply{};
+                reply.msgtype = df;
+                std::memcpy(reply.msg, data, bytes);
+                mode_s_decode_phase2(&state, &reply);
+                ownAltitude(reply.altitude);
+            }
+        }
+        const auto setting = !damaged && !truncated && (df == 20 || df == 21)
+                                 ? commBSetting(data + 4)
+                                 : etl::optional<uint16_t>{};
+        const bool clean11 = df == 11 && !damaged && ADSB::packetSyndrome({data, 7}) == 0;
+        SpinlockGuard guard(CoreUtils::sharedSpinLock());
+        if (damaged)
+        {
+            ++modeS.manchesterErrors;
+        }
+        if (badHeader || truncated)
+        {
+            modeS.truncated += !badHeader && truncated;
+            return;
+        }
+        if (df != 17)
+        {
+            ++statistics.nonDf17;
+            if (damaged)
+            {
+                return;
+            }
+            switch (df)
+            {
+            case 0:
+            case 4:
+            case 5:
+            case 11:
+            case 16:
+            case 18:
+            case 19:
+            case 20:
+            case 21:
+            case 24:
+                ++modeS.unverified;
+                break;
+            default:
+                ++modeS.unsupported;
+                return;
+            }
+            if (setting)
+            {
+                modeS.commB = {modeS.commB.count + 1, *setting};
+            }
+            if (clean11)
+            {
+                ++modeS.zeroParity11;
+                std::memcpy(modeS.last11, data, 7);
+            }
+        }
+        ++modeS.df[df];
+        ++(bytes == 7 ? modeS.shortFrames : modeS.longFrames);
+        if (df != 17)
+        {
+            accounting.markProcessed();
+            return;
+        }
+    }
+
+    // Other Mode S formats can use overlaid parity and would inflate CRC errors.
+    if ((data[0] >> 3) != 17)
+    {
+        ++statistics.nonDf17;
+        return;
+    }
+    if (length != GATAS::MAX_MODE_S_MESSAGE_LENGTH)
+    {
+        return;
+    }
+
+    mode_s_msg mm;
+    // Correct returns zero only for an unchanged CRC-valid frame.
+    // Recheck repairs and all frames that skipped or failed correction.
+    mode_s_decode_phase1(&state, &mm, data, repair != 0);
+    const bool clean = mm.crcok && repair <= 0 && etl::all_of(errors.begin(), errors.end(),
+        [](uint8_t mask) { return mask == 0; });
+    const bool tc29 = mm.crcok && data[4] >> 1 == ((29 << 2) | 1);
+    uint16_t setting = 0;
+    if (tc29 && clean)
+    {
+        const uint16_t raw = ((data[6] & 15) << 5) | (data[7] >> 3);
+        setting = raw ? 8000 + (raw - 1) * 8 : 0;
+    }
+    if (radio)
+    {
+        SpinlockGuard guard(CoreUtils::sharedSpinLock());
+        if (mm.crcok)
+        {
+            if (classifyModeS && setting)
+            {
+                modeS.targetState = {modeS.targetState.count + 1, setting};
+            }
+            ++modeS.valid17;
+            modeS.corrected17 += repair > 0;
+            if (repair <= 0)
+            {
+                std::memcpy(modeS.last17, data, 14);
+            }
+        }
+        else
+        {
+            ++modeS.invalid17;
+        }
+    }
     if (!mm.crcok)
     {
         statistics.crcErrors += 1;
@@ -69,16 +308,23 @@ void ADSBDecoder::processAdsbData(const uint8_t *data, uint8_t length)
 
     if (auto guard = SemaphoreGuard(10, mutex))
     {
-        // printf("Processing  a:%06lX \n", mm.aa);
-        auto usTime = CoreUtils::timeUs32Raw();
+        if (mm.aa && mm.aa == ownIcao)
+        {
+            return;
+        }
+        auto usTime = CoreUtils::monotonic();
+        const auto ignoreTime = CoreUtils::timeUs32Raw();
         auto positionTime = CoreUtils::timeUs32();
-        if (ignoredAirplanes.ifContainsThenUpdate(mm.aa, usTime))
+        if (ignoredAirplanes.contains(mm.aa, ignoreTime))
         {
             statistics.totalMsgIgnored += 1;
             return;
         }
 
-        mode_s_decode_phase2(&state, &mm);
+        if (!adsbDataCollector.prepareIngress(mm.aa, msg.ingress, usTime))
+        {
+            return;
+        }
 
         if (!adsbDataCollector.start(mm.aa, usTime))
         {
@@ -86,80 +332,71 @@ void ADSBDecoder::processAdsbData(const uint8_t *data, uint8_t length)
             return;
         }
 
-        if (mm.msgtype == 5 || mm.msgtype == 21)
-        {
-            adsbDataCollector.updateSquawk(mm.identity);
-            return;
-        }
-
-        if (mm.msgtype != 17)
-        {
-            return;
-        }
+        mode_s_decode_phase2(&state, &mm);
+        adsbDataCollector.current().positionIngress = msg.ingress;
 
         /**
          * https://mode-s.org/decode/content/ads-b/1-basics.html
          */
-        adsbDataCollector.updateAirborne(true);
         if (mm.metype >= 1 && mm.metype <= 4)
         {
-            adsbDataCollector.updateCallsign(mm.flight, mm.aircraft_type);
+            adsbDataCollector.updateCallsign(mm.flight, getAircraftCategory(mm.metype, mm.mesub));
         }
-        else if ((mm.metype >= 9 && mm.metype <= 18) || (mm.metype >= 20 && mm.metype <= 22))
+        else if (mm.metype == 0 || (mm.metype >= 9 && mm.metype <= 18) || (mm.metype >= 20 && mm.metype <= 22))
         {
-            if (mm.fflag)
+            // Type 0 can supply altitude without a horizontal position.
+            if (mm.metype != 0)
             {
-                adsbDataCollector.updateRawOdd(mm.raw_latitude, mm.raw_longitude);
-            }
-            else
-            {
-                adsbDataCollector.updateRawEven(mm.raw_latitude, mm.raw_longitude);
+                adsbDataCollector.current().pressureAlt = adsbDataCollector.pressureAltitudeAt(usTime);
+                // Dump1090 AVR frames carry no signal-strength measurement.
+                const int16_t positionRssiDbm = msg.ingress == GATAS::TrafficIngress::Dump1090 ? INT16_MIN : msg.rssidBm;
+                if (mm.fflag)
+                {
+                    adsbDataCollector.updateRawOdd(mm.raw_latitude, mm.raw_longitude, positionRssiDbm);
+                }
+                else
+                {
+                    adsbDataCollector.updateRawEven(mm.raw_latitude, mm.raw_longitude, positionRssiDbm);
+                }
             }
 
-            // THis might temporary create a incorrect offset, but should be corrected pretty quickly die to how ADSB sends different information in different packages
-            // In addition this is also not the true altitude
-            int32_t altitude = (mm.unit == MODE_S_UNIT_METERS ? mm.altitude : mm.altitude * FT_TO_M);
+            if (mm.altitude != MODE_S_INVALID_ALTITUDE)
+            {
+                const auto metres = static_cast<int32_t>(mm.altitude * FT_TO_M);
+                if (mm.metype >= 20)
+                {
+                    adsbDataCollector.updateGnssAltitude(metres);
+                }
+                else
+                {
+                    adsbDataCollector.updatePressureAltitude(metres);
+                }
+            }
 
-            if (mm.metype >= 20 && mm.metype <= 22) // GPS Altitude so far never seen this
-            {
-                adsbDataCollector.updateGnssAltitude(altitude);
-            }
-            else if (mm.metype >= 9 && mm.metype <= 18) // Barometric Altitude
-            {
-                auto &current = adsbDataCollector.current();
-                adsbDataCollector.updateAltitude(altitude + CoreUtils::egmGeoidOffset(current.lat, current.lon));
-            }
         }
         else if (mm.metype == 19 && mm.mesub >= 1 && mm.mesub <= 4)
         {
-            if (mm.mesub == 1 || mm.mesub == 2)
+            auto &difference = adsbDataCollector.current().gnssMinusBaroMetres;
+            if (!clean || mm.gnssMinusBaroFeet == INT16_MIN)
             {
-                // printf("%06lX Ellipsoid:%ldm\n", mm.aa, baro_gnss_diff);
-                adsbDataCollector.updateVelocityHeadingBaroDiff(mm.velocity, mm.vert_rate_sign ? -mm.vert_rate : mm.vert_rate, mm.heading, mm.head * FT_TO_M); // mm.head is always in feet
+                difference.reset();
             }
-            else if (mm.mesub == 3 || mm.mesub == 4)
+            else
             {
-                if (mm.heading_is_valid)
-                {
-                    adsbDataCollector.updateHeading(mm.heading);
-                }
+                difference = static_cast<int16_t>(mm.gnssMinusBaroFeet * FT_TO_M);
+            }
+            if (mm.vert_rate != 0)
+            {
+                const int32_t rateFpm = (mm.vert_rate - 1) * 64;
+                adsbDataCollector.current().verticalRateFpm = mm.vert_rate_sign ? -rateFpm : rateFpm;
+            }
+            // Only ground-vector reports supply true ground track.
+            if ((mm.mesub == 1 || mm.mesub == 2) && mm.velocity != MODE_S_INVALID_GROUND_SPEED)
+            {
+                adsbDataCollector.updateVelocityHeading(mm.velocity, mm.heading);
             }
         }
 
-        // Used to take specific performance measurements
-        // auto usDuration = CoreUtils::timeUs32Raw();
-        // const static int EVERY = 250;
-        // static int count = 0;
-        // static uint32_t duration = 0;
-        // duration = duration + (usDuration - usSinceBoot);
-        // count += 1;
-        // if (count % EVERY == 0)
-        // {
-        //     puts("\033[;H");
-        //     printf("\n counter:%d msgCount:%d took:%.2fus\n", count, msgCount, (float)duration / EVERY);
-        //     duration = 0;
-        //     adsbDataCollector.dump();
-        // }
         if (adsbDataCollector.positionUpdatedAndValid())
         {
             statistics.totalMsgReceived += 1;
@@ -167,49 +404,51 @@ void ADSBDecoder::processAdsbData(const uint8_t *data, uint8_t length)
             auto ownship = ownshipState.location.load();
             auto fromOwn = CoreUtils::getDistanceRelNorthRelEastInt(ownship.lat, ownship.lon, current.lat, current.lon);
 
+            const auto ellipseHeight = current.ellipseHeight();
             // Altitude filtering + Radius filtering
             // to prevent aircraft taking up resources that are not a factor.
-            if (outOfAltitudeRange(ownship, current.ellipseHeight) || fromOwn.distance > filterRadius)
+            if (outOfAltitudeRange(ownship, ellipseHeight) || fromOwn.distance > filterRadius)
             {
                 statistics.totalMsgIgnored += 1;
                 // printf("Ignored  t:%06ld a:%06lX gnsAlt:%ldm gnsAlt:%0.2fft distance:%ld\n", usTime / 1'000'000, current.icao, current.ellipseHeight, current.ellipseHeight * M_TO_FT, fromOwn.distance);
-                if (!ignoredAirplanes.insert(current.icao, usTime))
+                if (!ignoredAirplanes.insert(mm.aa, ignoreTime))
                 {
                     statistics.ignoredAircraftFull += 1;
                 }
 
-                current.evict = true;
+                current.markForEviction();
                 return;
             }
 
-            float vertical_rate = current.vert_rate;
-            if (vertical_rate > 0)
-            {
-                // https://mode-s.org/1090mhz/content/ads-b/5-airborne-velocity.html
-                vertical_rate = (current.vert_rate - 1) * 64.f * FTPMIN_TO_MS;
-            }
-
             // printf("Received  t:%06ld a:%06lX gnsAlt:%ldm gnsAlt:%0.2fft\n", usTime / 1'000'000, current.icao, current.ellipseHeight, current.ellipseHeight * M_TO_FT);
-            getBus().receive(GATAS::IngressAircraftPositionMsg{
-                {positionTime - ADSBDECODER_US_DELAY_SERIAL_AND_OVERHEAD,
-                 current.callSign,
-                 current.icao,
-                 GATAS::AddressType::ICAO,
-                 GATAS::DataSource::ADSB,
-                 GATAS::AircraftCategory::UNKNOWN, // TODO: Add support for AircraftCategory
-                 false,                            // ADSB does not have privacy
-                 false,                            // No privacy
-                 current.airborne,
-                 current.lat,
-                 current.lon,
-                 current.ellipseHeight > INT16_MAX ? INT16_MAX : static_cast<int16_t>(current.ellipseHeight),
-                 vertical_rate, // https://mode-s.org/decode/content/ads-b/5-airborne-velocity.html,
-                 (float)current.velocity * KN_TO_MS,
-                 static_cast<int16_t>(current.heading),
-                 0.0f,
-                 fromOwn.distance,
-                 current.squawk}});
+            GATAS::AircraftPositionInfo position{
+                positionTime - ADSBDECODER_US_DELAY_SERIAL_AND_OVERHEAD,
+                current.callSign,
+                mm.aa,
+                GATAS::AddressType::ICAO,
+                current.positionIngress,
+                GATAS::ConspicuityProtocol::ADSB,
+                current.category,
+                false,                           // ADSB does not have privacy
+                false,                           // No privacy
+                true,
+                current.lat,
+                current.lon,
+                ellipseHeight,
+                current.verticalRateFpm * FTPMIN_TO_MS,
+                (float)current.velocity * KN_TO_MS,
+                static_cast<int16_t>(current.heading),
+                0.0f,
+                fromOwn.distance,
+                current.squawk,
+                adsbDataCollector.pressureAltitudeAt(usTime)};
+            if (current.positionIngress == GATAS::TrafficIngress::Transceiver && current.gnssMinusBaroMetres)
+            {
+                position.adsbPressureOffset = -*current.gnssMinusBaroMetres;
+            }
+            getBus().receive(GATAS::IngressAircraftPositionMsg{position, current.positionRssiDbm});
         }
+        accounting.markProcessed();
     }
     else
     {
@@ -227,8 +466,8 @@ void ADSBDecoder::on_receive(const GATAS::Every5SecMsg &msg)
     (void)msg;
     if (auto guard = SemaphoreGuard(10, mutex))
     {
-        auto usTime = CoreUtils::timeUs32Raw();
-        ignoredAirplanes.evictOldEntries(usTime);
+        auto usTime = CoreUtils::monotonic();
+        ignoredAirplanes.evictOldEntries(CoreUtils::timeUs32Raw());
         adsbDataCollector.evictOldEntries(usTime);
     }
 }
@@ -240,9 +479,19 @@ void ADSBDecoder::on_receive(const GATAS::AdapativeRadiusMsg &msg)
 
 void ADSBDecoder::getData(etl::string_stream &stream, const etl::string_view path) const
 {
-    (void)path;
+    if (path == "/api/ADSBDecoder/modes.json")
+    {
+        modeSData(stream);
+        return;
+    }
     stream << "{";
-    stream << "\"crcErrors\":" << statistics.crcErrors;
+    stream << "\"framesReceived:k\":" << statistics.framesReceived;
+    stream << ",\"transceiverFramesReceived:k\":" << statistics.transceiverFramesReceived;
+    stream << ",\"framesProcessed:k\":" << statistics.framesProcessed;
+    stream << ",\"framesDropped:k\":" << statistics.framesDropped;
+    stream << ",\"crcErrors\":" << statistics.crcErrors;
+    stream << ",\"nonDf17\":" << statistics.nonDf17;
+    stream << ",\"correctedFrames\":" << statistics.correctedFrames;
     stream << ",\"adsbDataCollectorSize\":" << adsbDataCollector.size();
     stream << ",\"adsbDataCollectorFull\":" << statistics.knownAircraftFull;
     stream << ",\"ignoredAircraftSize\":" << ignoredAirplanes.size();
@@ -254,82 +503,62 @@ void ADSBDecoder::getData(etl::string_stream &stream, const etl::string_view pat
     stream << "}";
 }
 
-GATAS::AircraftCategory ADSBDecoder::getAircraftCategory(const etl::string_view category) const
+GATAS::AircraftCategory ADSBDecoder::getAircraftCategory(uint8_t typeCode, uint8_t category)
 {
-    if (category == "A1")
+    using AC = GATAS::AircraftCategory;
+    // DO-260B identification type codes 2, 3 and 4 select sets C, B and A.
+    // B4 groups ultralights, hang gliders and paragliders under GDL90 emitter 12.
+    static constexpr AC::enum_type categories[][8] = {
+        {AC::UNKNOWN, AC::SURFACE_EMERGENCY_VEHICLE, AC::SURFACE_VEHICLE, AC::POINT_OBSTACLE,
+         AC::CLUSTER_OBSTACLE, AC::LINE_OBSTACLE, AC::UNKNOWN, AC::UNKNOWN},
+        {AC::UNKNOWN, AC::GLIDER, AC::LIGHT_THAN_AIR, AC::SKY_DIVER,
+         AC::ULTRA_LIGHT_FIXED_WING, AC::UNKNOWN, AC::UN_MANNED, AC::SPACE_VEHICLE},
+        {AC::UNKNOWN, AC::LIGHT, AC::SMALL, AC::LARGE,
+         AC::HIGH_VORTEX, AC::HEAVY_ICAO, AC::AEROBATIC, AC::ROTORCRAFT}
+    };
+    if (typeCode < 2 || typeCode > 4 || category > 7)
     {
-        return GATAS::AircraftCategory::LIGHT; // < 15500lbs
+        return AC::UNKNOWN;
     }
-    else if (category == "A2")
+    return categories[typeCode - 2][category];
+}
+
+void ADSBDecoder::modeSData(etl::string_stream &stream) const
+{
+    ModeSStats snapshot;
     {
-        return GATAS::AircraftCategory::SMALL; // 15500lbs to 75000lbs
+        SpinlockGuard guard(CoreUtils::sharedSpinLock());
+        snapshot = modeS;
     }
-    else if (category == "A3")
+    stream << "{\"mode\":\"" << (classifyModeS ? "MODE_S" : "DF17") << "\"";
+#ifdef GATAS_MODE_S_PROFILE
+    stream << ",\"uptimeUs\":" << CoreUtils::timeUs32Raw() << ",\"idleUs\":" << ulTaskGetIdleRunTimeCounter();
+#endif
+    stream << ",\"decodeUs\":" << snapshot.decodeUs << ",\"maxDecodeUs\":" << snapshot.maxDecodeUs;
+    stream << ",\"heapFree\":" << CoreUtils::getFreeHeap() << ",\"pool32Used\":" << getGlobalPool().blocksUsed<0>();
+    stream << ",\"adsbSettings\":" << snapshot.targetState.count << ",\"commBCandidates\":" << snapshot.commB.count;
+    stream << ",\"short\":" << snapshot.shortFrames << ",\"long\":" << snapshot.longFrames;
+    stream << ",\"manchesterErrors\":" << snapshot.manchesterErrors << ",\"truncated\":" << snapshot.truncated;
+    stream << ",\"unsupported\":" << snapshot.unsupported << ",\"unverified\":" << snapshot.unverified;
+    stream << ",\"valid17\":" << snapshot.valid17 << ",\"invalid17\":" << snapshot.invalid17;
+    stream << ",\"corrected17\":" << snapshot.corrected17 << ",\"zeroParity11\":" << snapshot.zeroParity11;
+    stream << ",\"df\":[";
+    for (size_t i = 0; i < 32; ++i)
     {
-        return GATAS::AircraftCategory::LARGE; // 75000lbs to 300000lbs
+        stream << (i ? "," : "") << snapshot.df[i];
     }
-    else if (category == "A4")
+    const auto hex = [&](const auto &frame)
     {
-        return GATAS::AircraftCategory::HIGH_VORTEX; // Such as Boing 757
-    }
-    else if (category == "A5")
-    {
-        return GATAS::AircraftCategory::HEAVY_ICAO; // > 300000lbs
-    }
-    else if (category == "A6")
-    {
-        return GATAS::AircraftCategory::AEROBATIC;
-    }
-    else if (category == "A7")
-    {
-        return GATAS::AircraftCategory::ROTORCRAFT;
-    }
-    else if (category == "B1")
-    {
-        return GATAS::AircraftCategory::GLIDER;
-    }
-    else if (category == "B2")
-    {
-        return GATAS::AircraftCategory::LIGHT_THAN_AIR;
-    }
-    else if (category == "B3")
-    {
-        return GATAS::AircraftCategory::SKY_DIVER;
-    }
-    else if (category == "B4")
-    {
-        return GATAS::AircraftCategory::PARA_GLIDER;
-    }
-    else if (category == "B6")
-    {
-        return GATAS::AircraftCategory::UN_MANNED;
-    }
-    else if (category == "B7")
-    {
-        return GATAS::AircraftCategory::SPACE_VEHICLE;
-    }
-    else if (category == "C1")
-    {
-        return GATAS::AircraftCategory::SURFACE_EMERGENCY_VEHICLE;
-    }
-    else if (category == "C2")
-    {
-        return GATAS::AircraftCategory::SURFACE_VEHICLE;
-    }
-    else if (category == "C3")
-    {
-        return GATAS::AircraftCategory::POINT_OBSTACLE;
-    }
-    else if (category == "C4")
-    {
-        return GATAS::AircraftCategory::CLUSTER_OBSTACLE;
-    }
-    else if (category == "C5")
-    {
-        return GATAS::AircraftCategory::LINE_OBSTACLE;
-    }
-    else
-    {
-        return GATAS::AircraftCategory::UNKNOWN;
-    }
+        constexpr char digits[] = "0123456789abcdef";
+        for (uint8_t byte : frame)
+        {
+            const char pair[] = {digits[byte >> 4], digits[byte & 15], 0};
+            stream << pair;
+        }
+    };
+    stream << "],\"last11\":\"";
+    hex(snapshot.last11);
+    stream << "\",\"last17\":\"";
+    hex(snapshot.last17);
+    stream << "\"}";
 }

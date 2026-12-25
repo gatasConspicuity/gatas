@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added LR2021 radio support alongside SX1262, including receive-only 1090 MHz ADS-B reception on compatible hardware.
+- Added support for the GATAS Dual LR2021 board with two Wio-LR2021 radios.
+- Added the BMP580 barometric pressure sensor and ADS-B-derived ownship pressure altitude when sensor data is unavailable.
+- Added web editors for hardware wiring and software settings.
+- Added a download option to back up the complete device configuration.
+
+### Performance
+
+- Improved ADS-B decoding and traffic processing for more responsive EFB updates.
+
+### Stability
+
+- Improved radio receive recovery and handling of radio and network traffic bursts.
+
+### Changed
+
+- **Breaking change in 4.0.0** — Replaced JSON configuration with INI. Existing JSON profiles cannot be imported; users must [reconfigure manually](doc/ini-configuration.md).
+
+### Fixed
+
+- Fresh ADS-B traffic reports now include the aircraft's reported pressure altitude.
+
 ## [v3.7.0] - 2026-11-23
 
 ### Added

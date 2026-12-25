@@ -13,22 +13,13 @@
 #include "etl/message_bus.h"
 #include "etl/string.h"
 #include "etl/set.h"
+#include "etl/span.h"
 #include "etl/vector.h"
 #include "etl/algorithm.h"
 
 namespace GATAS
 {
-
-    /**
-     * Send by ADSB Modules contains RAW ADSB message in the form of
-     * *a8000fb18b51293820bcd5d0fe9c; in binary from
-     */
-    struct ADSBMessageBinMsg : public etl::message<1>
-    {
-        static constexpr uint8_t MAX_BINARY_LENGTH = 14;
-        uint8_t length;
-        uint8_t data[MAX_BINARY_LENGTH];
-    };
+    constexpr uint8_t MAX_MODE_S_MESSAGE_LENGTH = 14;
 
     /**
      * GPS Message, received from an attached GPS device
@@ -67,6 +58,7 @@ namespace GATAS
     {
         static constexpr size_t MAX_POSITIONS = 10;
         etl::vector<GATAS::AircraftPositionInfo, MAX_POSITIONS> positions;
+        int16_t rssidBm = INT16_MIN; // Shared RSSI when the batch came from one radio frame.
         IngressAircraftPositionsMsg() = default;
 
         IngressAircraftPositionsMsg(const etl::ivector<GATAS::AircraftPositionInfo> &positions_)
@@ -86,14 +78,15 @@ namespace GATAS
     };
 
     /**
-     * Aircraft Position of other aircraft from the tracker
+     * The tracker owns the batch until synchronous bus dispatch returns.
+     * Subscribers must consume the positions during on_receive.
      */
     struct EgressAircraftPositionsMsg : public etl::message<35>
     {
-        const AdslObandUplinkAircraft positions;
+        const etl::span<const AircraftPositionInfo> positions;
         const GATAS::RadioParameters radioParameters;
         uint8_t radioNo;
-        EgressAircraftPositionsMsg(const AdslObandUplinkAircraft &positions_, const GATAS::RadioParameters &radioParameters_, uint8_t radioNo_)
+        EgressAircraftPositionsMsg(etl::span<const AircraftPositionInfo> positions_, const GATAS::RadioParameters &radioParameters_, uint8_t radioNo_)
             : positions(positions_), radioParameters(radioParameters_), radioNo(radioNo_) {}
     };
 
@@ -139,14 +132,15 @@ namespace GATAS
         mutable size_t lengthBytes; // hack to allow reset the length on a const object from the messagebus
         uint32_t epochSeconds;
         uint32_t frequency;
-        GATAS::DataSource dataSource;
+        GATAS::ConspicuityProtocol protocol;
         int8_t rssidBm;
+        GATAS::TrafficIngress ingress;
 
-        RadioRxMsgBase(GATAS::GlobalPoolConfiguration &pool, uint8_t *frame_, size_t lengthBytes_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::DataSource dataSource_, int8_t rssidBm_)
-            : frame(pool, frame_), lengthBytes(lengthBytes_), epochSeconds(epochSeconds_), frequency(frequency_), dataSource(dataSource_), rssidBm(rssidBm_) {}
+        RadioRxMsgBase(GATAS::GlobalPoolConfiguration &pool, uint8_t *frame_, size_t lengthBytes_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::ConspicuityProtocol protocol_, int8_t rssidBm_, GATAS::TrafficIngress ingress_ = GATAS::TrafficIngress::Transceiver)
+            : frame(pool, frame_), lengthBytes(lengthBytes_), epochSeconds(epochSeconds_), frequency(frequency_), protocol(protocol_), rssidBm(rssidBm_), ingress(ingress_) {}
 
-        RadioRxMsgBase(PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> &&frame_, size_t lengthBytes_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::DataSource dataSource_, int8_t rssidBm_)
-            : frame(etl::move(frame_)), lengthBytes(lengthBytes_), epochSeconds(epochSeconds_), frequency(frequency_), dataSource(dataSource_), rssidBm(rssidBm_) {}
+        RadioRxMsgBase(PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> &&frame_, size_t lengthBytes_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::ConspicuityProtocol protocol_, int8_t rssidBm_, GATAS::TrafficIngress ingress_ = GATAS::TrafficIngress::Transceiver)
+            : frame(etl::move(frame_)), lengthBytes(lengthBytes_), epochSeconds(epochSeconds_), frequency(frequency_), protocol(protocol_), rssidBm(rssidBm_), ingress(ingress_) {}
 
         uint32_t *frame32() const
         {
@@ -166,13 +160,13 @@ namespace GATAS
 
     struct RadioRxMsg : public RadioRxMsgBase, public etl::message<200>
     {
-        explicit RadioRxMsg(GATAS::GlobalPoolConfiguration &pool, uint8_t *data_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::DataSource dataSource_, int8_t rssidBm_)
-            : RadioRxMsgBase(pool, data_, length_, epochSeconds_, frequency_, dataSource_, rssidBm_)
+        explicit RadioRxMsg(GATAS::GlobalPoolConfiguration &pool, uint8_t *data_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::ConspicuityProtocol protocol_, int8_t rssidBm_, GATAS::TrafficIngress ingress_ = GATAS::TrafficIngress::Transceiver)
+            : RadioRxMsgBase(pool, data_, length_, epochSeconds_, frequency_, protocol_, rssidBm_, ingress_)
         {
         }
 
-        explicit RadioRxMsg(PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> &&data_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::DataSource dataSource_, int8_t rssidBm_)
-            : RadioRxMsgBase(etl::move(data_), length_, epochSeconds_, frequency_, dataSource_, rssidBm_)
+        explicit RadioRxMsg(PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> &&data_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::ConspicuityProtocol protocol_, int8_t rssidBm_, GATAS::TrafficIngress ingress_ = GATAS::TrafficIngress::Transceiver)
+            : RadioRxMsgBase(etl::move(data_), length_, epochSeconds_, frequency_, protocol_, rssidBm_, ingress_)
         {
         }
     };
@@ -181,11 +175,11 @@ namespace GATAS
     {
         mutable PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> error;
 
-        explicit RadioRxManchesterMsg(GATAS::GlobalPoolConfiguration &pool, uint8_t *data_, uint8_t *error_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::DataSource dataSource_, int8_t rssidBm_)
-            : RadioRxMsgBase(pool, data_, length_, epochSeconds_, frequency_, dataSource_, rssidBm_), error(pool, error_) {}
+        explicit RadioRxManchesterMsg(GATAS::GlobalPoolConfiguration &pool, uint8_t *data_, uint8_t *error_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::ConspicuityProtocol protocol_, int8_t rssidBm_, GATAS::TrafficIngress ingress_ = GATAS::TrafficIngress::Transceiver)
+            : RadioRxMsgBase(pool, data_, length_, epochSeconds_, frequency_, protocol_, rssidBm_, ingress_), error(pool, error_) {}
 
-        explicit RadioRxManchesterMsg(PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> &&data_, GATAS::GlobalPoolConfiguration &pool, uint8_t *error_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::DataSource dataSource_, int8_t rssidBm_)
-            : RadioRxMsgBase(etl::move(data_), length_, epochSeconds_, frequency_, dataSource_, rssidBm_), error(pool, error_) {}
+        explicit RadioRxManchesterMsg(PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> &&data_, GATAS::GlobalPoolConfiguration &pool, uint8_t *error_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::ConspicuityProtocol protocol_, int8_t rssidBm_, GATAS::TrafficIngress ingress_ = GATAS::TrafficIngress::Transceiver)
+            : RadioRxMsgBase(etl::move(data_), length_, epochSeconds_, frequency_, protocol_, rssidBm_, ingress_), error(pool, error_) {}
 
         uint32_t *err32()
         {
@@ -234,6 +228,7 @@ namespace GATAS
      */
     struct RadioControlMsg : public etl::message<28>
     {
+        // Default RadioParameters stop listening on the addressed radio.
         const GATAS::RadioParameters radioParameters;
         uint8_t radioNo;
         RadioControlMsg(const GATAS::RadioParameters &radioParameters_, uint8_t radioNo_) : radioParameters(radioParameters_), radioNo(radioNo_) {};
@@ -243,6 +238,12 @@ namespace GATAS
     {
         const Configuration &config;
         const GATAS::Modulename moduleName;
+
+        bool appliesTo(etl::string_view name) const
+        {
+            return moduleName == Configuration::NAME || moduleName == name;
+        }
+
         ConfigUpdatedMsg(const Configuration &config_, const GATAS::Modulename &moduleName_) : config(config_), moduleName(moduleName_) {};
         ConfigUpdatedMsg(const Configuration &config_, const etl::string_view &moduleName_) : config(config_), moduleName(moduleName_) {};
     };

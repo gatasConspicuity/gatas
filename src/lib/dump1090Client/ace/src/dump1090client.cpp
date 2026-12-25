@@ -1,24 +1,11 @@
-#include <stdio.h>
+#include <cctype>
 
 #include "../dump1090client.hpp"
 #include "ace/coreutils.hpp"
-#include "etl/error_handler.h"
 
 GATAS::PostConstruct Dump1090Client::postConstruct()
 {
-    receiver = static_cast<BinaryReceiver *>(BaseModule::moduleByName(*this, "ADSBDecoder"));
-    if (receiver == nullptr)
-    {
-        return GATAS::PostConstruct::DEP_NOT_FOUND;
-    }
-
-    auto result = tcpClient.postConstruct();
-    if (result != GATAS::PostConstruct::OK)
-    {
-        return result;
-    }
-
-    return GATAS::PostConstruct::OK;
+    return tcpClient.postConstruct();
 }
 
 void Dump1090Client::start()
@@ -28,29 +15,54 @@ void Dump1090Client::start()
 
 void Dump1090Client::processNewSentence(etl::span<uint8_t> data)
 {
-    if (data.size() < 8)
+    constexpr uint8_t frameLength = GATAS::MAX_MODE_S_MESSAGE_LENGTH;
+    constexpr uint8_t hexLength = frameLength * 2;
+    // The line parser appends a NUL after the dump1090 line's semicolon.
+    if (data.size() != hexLength + 3 || data.front() != '*' || data[hexLength + 1] != ';' || data.back() != 0)
     {
         return;
     }
-    auto sentence = std::string_view(reinterpret_cast<const char*>(data.data()), data.size()-1);
-
-    constexpr uint8_t ADSBDATALENGTH = 28;
-    constexpr uint8_t ADSBDATALENGTH_HEXSIZE = ADSBDATALENGTH / 2;
-    constexpr uint8_t ADSBDATALENGTH_SP = ADSBDATALENGTH + 2;
-    GATAS_ASSERT(GATAS::ADSBMessageBinMsg::MAX_BINARY_LENGTH * 2 == ADSBDATALENGTH, "Must be equal");
-
-    // Fast detection of msgType 17 and hexStrToByteArray to reduce resources
-    if (sentence[1] == '8' && (sentence[2] == 'D' || sentence[2] == 'A' || sentence[2] == '0'))
+    const auto firstByteLowNibble = std::toupper(data[2]);
+    if (data[1] != '8' || (firstByteLowNibble != 'D' && firstByteLowNibble != 'A' && firstByteLowNibble != '0'))
     {
-        // [*]8D4CADC458BF02B09CCB3E499B92[;] <- 28 chars without * and ;
-        if (sentence.size() == ADSBDATALENGTH_SP)
-        {
-            GATAS::ADSBMessageBinMsg msg;
-            CoreUtils::hexStrToByteArray(sentence.cbegin() + 1, GATAS::ADSBMessageBinMsg::MAX_BINARY_LENGTH*2, msg.data);
-            receiver->receiveBinary(msg.data, ADSBDATALENGTH_HEXSIZE);
-            statistics.totalReceived += 1;
-        }
+        return;
     }
+    const auto hex = data.subspan(1, hexLength);
+    if (!etl::all_of(hex.begin(), hex.end(), [](uint8_t c) { return std::isxdigit(c) != 0; }))
+    {
+        return;
+    }
+
+    auto &pool = getGlobalPool();
+    auto *frame = static_cast<uint8_t *>(pool.alloc(frameLength));
+    if (frame == nullptr)
+    {
+        ++statistics.poolDrops;
+        return;
+    }
+    auto *error = static_cast<uint8_t *>(pool.alloc(frameLength));
+    if (error == nullptr)
+    {
+        pool.release(frame);
+        ++statistics.poolDrops;
+        return;
+    }
+    CoreUtils::hexStrToByteArray(reinterpret_cast<const char *>(hex.data()), hexLength, frame);
+    for (uint8_t i = 0; i < frameLength; ++i)
+    {
+        error[i] = 0;
+    }
+    getBus().receive(GATAS::RadioRxManchesterMsg{
+        pool,
+        frame,
+        error,
+        frameLength,
+        CoreUtils::secondsSinceEpoch(),
+        1'090'000'000,
+        GATAS::ConspicuityProtocol::ADSB,
+        INT8_MIN,
+        GATAS::TrafficIngress::Dump1090});
+    statistics.totalReceived += 1;
 }
 
 void Dump1090Client::getData(etl::string_stream &stream, const etl::string_view path) const
@@ -58,6 +70,7 @@ void Dump1090Client::getData(etl::string_stream &stream, const etl::string_view 
     (void)path;
     stream << "{";
     stream << "\"totalReceived:k\":" << statistics.totalReceived;
+    stream << ",\"poolDrops:err\":" << statistics.poolDrops;
     stream << ",\"reConnects\":" << statistics.reConnects;
     stream << "}";
 }
@@ -69,6 +82,34 @@ void Dump1090Client::on_receive_unknown(const etl::imessage &msg)
 
 void Dump1090Client::on_receive(const GATAS::WifiConnectionStateMsg &wcs)
 {
-    wifiConnected = wcs.wifiMode != GATAS::WifiMode::NC;
-    networkAddress = wcs.gatasIp & 0xFFFFFF;
+    if (wcs.wifiMode != GATAS::WifiMode::NC)
+    {
+        wifiConnected = true;
+        connectIfReady();
+    }
+    else if (wifiConnected)
+    {
+        wifiConnected = false;
+        tcpClient.stop();
+    }
+}
+
+void Dump1090Client::on_receive(const GATAS::Every5SecMsg &)
+{
+    connectIfReady();
+}
+
+void Dump1090Client::connectIfReady()
+{
+    if (!wifiConnected || endpoint.ip == 0 || endpoint.ip == UINT32_MAX || endpoint.port == 0)
+    {
+        return;
+    }
+
+    LwipRAIILock lock;
+    if (wifiConnected && tcpClient.start())
+    {
+        statistics.reConnects += startedConnection;
+        startedConnection = true;
+    }
 }

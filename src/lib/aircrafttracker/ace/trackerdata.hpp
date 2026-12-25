@@ -3,7 +3,14 @@
 #include "ace/coreutils.hpp"
 #include "ace/constants.hpp"
 #include "ace/models.hpp"
+#include "ace/measure.hpp"
+
+#ifndef GATAS_DDB
+#define GATAS_DDB 1
+#endif
+#if GATAS_DDB
 #include "ace/ddb.hpp"
+#endif
 
 #include "aircraftpathpredictor.hpp"
 
@@ -28,22 +35,18 @@ private:
     static constexpr uint8_t ADAPTIVE_RADIUS_PERCENTAGE_KEEP = 90;
     static constexpr uint32_t HEARTBEAT_TIME = 1'000'000;
     static constexpr uint32_t ADAPTIVE_RADIUS_INCREASE = 1'000;
-    static constexpr uint32_t ADAPTIVE_RADIUS_MAX = 100'000;
     static constexpr int32_t SLICE_SIZE_MS = 1'000 / TIMESLICES;
     static constexpr int32_t MAX_POSITION_INTERPOLATIONS_USEC = 10'000'000;
     static constexpr int32_t TIME_SEND_HYSTERESIS = 100'000;
     // Prefer RADIO positions over others for this number of us
     static constexpr int32_t RADIO_PRIORITY_TIMEOUT_US = 4000000;
+    static constexpr int32_t MAX_NEARBY_PRESSURE_VERTICAL_DISTANCE_METRES = 914;
 
     struct TrackerEntry
     {
         // Next scheduler deadline for emitting this aircraft to downstream consumers.
-        uint32_t sendTime;
+        uint32_t sendTime = 0;
         GATAS::AircraftPositionInfo position;
-
-        TrackerEntry(uint32_t time, const GATAS::AircraftPositionInfo &pos)
-            : sendTime(time), position(pos) {}
-
     };
 
     struct ByDistance
@@ -61,15 +64,19 @@ private:
     etl::unordered_map<GATAS::AircraftAddress, TrackerEntry, SIZE> trackedAircraft;
     // The predictor can be smaller than trackedAircraft and will keep the N closest tracks.
     AircraftPathPredictor<MAX_PREDICTED_AIRCRAFT> pathPredictor;
+#if GATAS_DDB
     DDB ddb;
+#endif
     uint32_t adaptiveRadius;
+#if GATAS_DDB
     bool ddbLookupsEnabledFlag;
+#endif
     bool prefixEnabledFlag;
     bool showSquawkFlag;
 
     static bool isExpired(const GATAS::AircraftPositionInfo &position, uint32_t currentTime)
     {
-        return CoreUtils::isUsReached(position.timestamp + MAX_POSITION_INTERPOLATIONS_USEC, currentTime);
+        return CoreUtils::usToReference(position.timestamp + MAX_POSITION_INTERPOLATIONS_USEC, currentTime) <= 0;
     }
 
     void predictPosition(GATAS::AircraftPositionInfo &position,
@@ -93,23 +100,36 @@ private:
     void trimFarthestAircraft()
     {
         constexpr size_t keepCount = SIZE * ADAPTIVE_RADIUS_PERCENTAGE_KEEP / 100;
-        while (trackedAircraft.size() > keepCount)
+        // Keep the farthest entries in descending order. Only four pointers
+        // are needed for 32 tracks. Erasing a map node preserves the others.
+        etl::array<const GATAS::AircraftPositionInfo *, SIZE - keepCount> farthest;
+        size_t count = 0;
+        for (const auto &pair : trackedAircraft)
         {
-            auto farthest = trackedAircraft.begin();
-            for (auto it = trackedAircraft.begin(); it != trackedAircraft.end(); ++it)
+            const auto &position = pair.second.position;
+            if (count == farthest.size() && !ByDistance()(*farthest.back(), position))
             {
-                // ByDistance breaks equal-distance ties by aircraft address.
-                if (ByDistance()(farthest->second.position, it->second.position))
-                {
-                    farthest = it;
-                }
+                continue;
             }
+            if (count < farthest.size())
+            {
+                ++count;
+            }
+            size_t i = count - 1;
+            while (i > 0 && ByDistance()(*farthest[i - 1], position))
+            {
+                farthest[i] = farthest[i - 1];
+                --i;
+            }
+            farthest[i] = &position;
+        }
 
-            // The last removed distance becomes the admission radius. Do not round
-            // down: retained tracks must remain inside it on their next update.
-            adaptiveRadius = farthest->second.position.distanceFromOwn;
-            pathPredictor.remove(farthest->first);
-            trackedAircraft.erase(farthest);
+        adaptiveRadius = farthest.back()->distanceFromOwn;
+        for (const auto *position : farthest)
+        {
+            const auto address = position->address;
+            pathPredictor.remove(address);
+            trackedAircraft.erase(address);
         }
     }
 
@@ -117,7 +137,7 @@ private:
     {
         if (trackedAircraft.size() < (SIZE * ADAPTIVE_RADIUS_PERCENTAGE_INCREASE) / 100)
         {
-            adaptiveRadius = etl::min(adaptiveRadius + ADAPTIVE_RADIUS_INCREASE, ADAPTIVE_RADIUS_MAX);
+            adaptiveRadius = etl::min(adaptiveRadius + ADAPTIVE_RADIUS_INCREASE, GATAS::ADAPTIVE_RADIUS_MAX);
         }
     }
 
@@ -146,7 +166,9 @@ private:
 public:
     TrackerData()
         : adaptiveRadius(75000),
+#if GATAS_DDB
           ddbLookupsEnabledFlag(false),
+#endif
           prefixEnabledFlag(false),
           showSquawkFlag(false)
     {
@@ -162,9 +184,83 @@ public:
         }
     }
 
+    etl::optional<float> nearbyPressureOffset(const GATAS::OwnshipPositionInfo &ownship) const
+    {
+        // The decoder only records each aircraft's reported GNSS-to-baro offset. Applying it to ownship
+        // needs current ownship and tracked-traffic context: require two fresh, nearby reports that agree
+        // in implied pressure before deriving an ownship offset. Keep that selection policy in the tracker.
+        const auto now = CoreUtils::timeUs32();
+        if (ownship.timestamp == 0 || now - ownship.timestamp > GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US)
+        {
+            return etl::nullopt;
+        }
+
+        struct Candidate
+        {
+            uint64_t distanceSquared = UINT64_MAX;
+            const GATAS::AircraftPositionInfo *position = nullptr;
+        };
+        Candidate closest;
+        Candidate second;
+        forEachPosition([&](const GATAS::AircraftPositionInfo &position)
+        {
+            if (position.protocol != GATAS::ConspicuityProtocol::ADSB ||
+                position.ingress != GATAS::TrafficIngress::Transceiver ||
+                position.adsbPressureOffset == INT16_MAX || isExpired(position, now))
+            {
+                return;
+            }
+
+            // Whole metres within 3,000 ft (914.4 m).
+            const int64_t vertical = int64_t{position.ellipseHeight} - ownship.ellipseHeight;
+            if (vertical < -MAX_NEARBY_PRESSURE_VERTICAL_DISTANCE_METRES ||
+                vertical > MAX_NEARBY_PRESSURE_VERTICAL_DISTANCE_METRES)
+            {
+                return;
+            }
+            const auto horizontal = position.relativeFromOwn(ownship.lat, ownship.lon).distance;
+            if (horizontal > adaptiveRadius)
+            {
+                return;
+            }
+
+            const Candidate candidate{uint64_t{horizontal} * horizontal + static_cast<uint64_t>(vertical * vertical), &position};
+            if (candidate.distanceSquared < closest.distanceSquared)
+            {
+                second = closest;
+                closest = candidate;
+            }
+            else if (candidate.distanceSquared < second.distanceSquared)
+            {
+                second = candidate;
+            }
+        });
+        if (!second.position)
+        {
+            return etl::nullopt;
+        }
+
+        const float firstOffset = closest.position->adsbPressureOffset;
+        const float secondOffset = second.position->adsbPressureOffset;
+        // Compare the implied pressures at the same ownship height using the inverse ISA conversion.
+        const auto pressureAtOffset = [&](float offset)
+        {
+            return CoreUtils::pressureHpaAtAltitude(static_cast<float>(ownship.ellipseHeight) + offset);
+        };
+        if (std::abs(pressureAtOffset(firstOffset) - pressureAtOffset(secondOffset)) <= 2.0f)
+        {
+            return (firstOffset + secondOffset) * 0.5f;
+        }
+        return etl::nullopt;
+    }
+
     void ddbEnabled(bool enabled)
     {
+#if GATAS_DDB
         ddbLookupsEnabledFlag = enabled;
+#else
+        (void)enabled;
+#endif
     }
 
     void prefixEnabled(bool enabled)
@@ -225,14 +321,15 @@ public:
                 return false;
             }
 
-            // Prefer positions received directly over radio to ADS-B and MLAT for
+            // Prefer qualifying direct and relayed radio reports to ADS-B and MLAT for
             // RADIO_PRIORITY_TIMEOUT_US. Reject lower-priority reports before they
             // can delete a fresh radio track by placing it outside the radius.
-            const bool trackedIsRadio = it->second.position.dataSource < GATAS::DataSource::_RADIO;
-            const bool incomingIsAdsbOrMlat = position.dataSource == GATAS::DataSource::ADSB ||
-                                              position.dataSource == GATAS::DataSource::MLAT;
-            const bool radioStillFresh = !CoreUtils::isUsReached(it->second.position.timestamp + RADIO_PRIORITY_TIMEOUT_US, time);
-            if (trackedIsRadio && incomingIsAdsbOrMlat && radioStillFresh)
+            const auto &trackedPosition = it->second.position;
+            const bool trackedIsRadio = GATAS::qualifiesForRadioTrafficPriority(trackedPosition.ingress, trackedPosition.protocol);
+            const bool incomingIsAdsbOrMlat = position.protocol == GATAS::ConspicuityProtocol::ADSB ||
+                                              position.protocol == GATAS::ConspicuityProtocol::MLAT;
+            if (trackedIsRadio && incomingIsAdsbOrMlat &&
+                !CoreUtils::isUsReached(trackedPosition.timestamp + RADIO_PRIORITY_TIMEOUT_US, time))
             {
                 return false;
             }
@@ -246,16 +343,8 @@ public:
                 return false;
             }
 
-            assignCallsignFromDDB(position);
-            assignSquawkCallsign(position);
-            assignDataSourcePrefix(position);
-
-            // Keep the existing output deadline while accepting the latest measurement.
-            // Resetting it on every update lets high-rate input repeatedly claim output
-            // slots and starve other aircraft. sendScheduled() sets the next deadline.
-            // it->second.sendTime = time;
-            it->second.position = position;
-            pathPredictor.update(position);
+            // Preserve the deadline so high-rate updates cannot starve other tracks.
+            storePosition(it->second, position);
             return true;
         }
 
@@ -284,19 +373,38 @@ public:
             return false;
         }
 
-        assignCallsignFromDDB(position);
-        assignSquawkCallsign(position);
-        assignDataSourcePrefix(position);
-
-        trackedAircraft.insert({position.address, TrackerEntry(time, position)});
-        pathPredictor.update(position);
+        auto &entry = trackedAircraft[position.address];
+        entry.sendTime = time;
+        storePosition(entry, position);
         return true;
     }
+
+private:
+    void storePosition(TrackerEntry &entry, GATAS::AircraftPositionInfo &position)
+    {
+        if (
+#if GATAS_DDB
+            ddbLookupsEnabledFlag ||
+#endif
+            showSquawkFlag || prefixEnabledFlag)
+        {
+#if GATAS_DDB
+            assignCallsignFromDDB(position);
+#endif
+            assignSquawkCallsign(position);
+            assignProtocolPrefix(position);
+        }
+        entry.position = position;
+        pathPredictor.update(position);
+    }
+
+public:
 
     /**
      * Assign a callsign from DDB if the callsign field is empty
      * @param position
      */
+#if GATAS_DDB
     void assignCallsignFromDDB(GATAS::AircraftPositionInfo &position)
     {
         if (ddbLookupsEnabledFlag && position.callSign.empty())
@@ -308,12 +416,13 @@ public:
             }
         }
     }
+#endif
 
-    void assignDataSourcePrefix(GATAS::AircraftPositionInfo &position)
+    void assignProtocolPrefix(GATAS::AircraftPositionInfo &position)
     {
         if (prefixEnabledFlag)
         {
-            GATAS::CallSign prefixedCallSign(GATAS::toShortString(position.dataSource));
+            GATAS::CallSign prefixedCallSign(GATAS::toShortString(position.protocol));
             position.callSign.insert(0, prefixedCallSign);
         }
     }
@@ -368,84 +477,41 @@ public:
         increaseAdaptiveRadius();
     }
 
-    /**
-     * Return up to the 10 closest unexpired tracked aircraft.
-     *
-     * When at most 10 aircraft are currently tracked, all of them are
-     * returned immediately after filtering expired measurements. Otherwise,
-     * the algorithm builds a fixed-size heap of up to 10 unexpired candidate
-     * aircraft. The heap root is the farthest aircraft in the
-     * current candidate set. Each additional aircraft only replaces that root
-     * if it is closer, which leaves up to 10 closest unexpired aircraft in the heap at the
-     * end of the scan. The return order is not significant.
-     *
-     * @return A list containing up to the 10 nearest unexpired tracked aircraft.
-     */
-    GATAS::AdslObandUplinkAircraft adslUplinkTrigger(const GATAS::OwnshipPositionInfo &ownship) const
+    // The output doubles as a max-heap once there are more tracks than slots.
+    // The farthest selected aircraft is at the root. Output order is unspecified.
+    void adslUplinkTrigger(const GATAS::OwnshipPositionInfo &ownship, etl::ivector<GATAS::AircraftPositionInfo> &result) const
     {
         GATAS_MEASURE("adslUplinkTrigger", 1200);
-        GATAS::AdslObandUplinkAircraft result;
-        uint32_t currentTime = CoreUtils::timeUs32();
-
-        if (trackedAircraft.size() <= result.max_size())
+        result.clear();
+        if (result.max_size() == 0)
         {
-            for (const auto &pair : trackedAircraft)
-            {
-                if (isExpired(pair.second.position, currentTime))
-                {
-                    continue;
-                }
-                GATAS::AircraftPositionInfo position = pair.second.position;
-                predictPosition(position, currentTime, ownship);
-                result.push_back(position);
-            }
-            return result;
+            return;
         }
 
-        // Currently cannot be changed to a other > 10 due to ADS-L uplink Limitation
-        // A bit of a hack for now
-        etl::array<GATAS::AircraftPositionInfo, 10> closest = {};
-        size_t count = 0;
-        auto it = trackedAircraft.begin();
-        for (; it != trackedAircraft.end() && count < closest.size(); ++it)
+        const auto currentTime = CoreUtils::timeUs32();
+        for (const auto &pair : trackedAircraft)
         {
-            if (isExpired(it->second.position, currentTime))
+            if (isExpired(pair.second.position, currentTime))
             {
                 continue;
             }
-            closest[count] = it->second.position;
-            predictPosition(closest[count], currentTime, ownship);
-            count += 1;
-        }
 
-        if (count == 0)
-        {
-            return result;
-        }
-
-        etl::make_heap(closest.begin(), closest.begin() + count, ByDistance());
-
-        for (; it != trackedAircraft.end(); ++it)
-        {
-            if (isExpired(it->second.position, currentTime))
-            {
-                continue;
-            }
-            GATAS::AircraftPositionInfo candidate = it->second.position;
+            auto candidate = pair.second.position;
             predictPosition(candidate, currentTime, ownship);
-            if (ByDistance()(candidate, closest.front()))
+            if (!result.full())
             {
-                etl::pop_heap(closest.begin(), closest.begin() + count, ByDistance());
-                closest[count - 1] = candidate;
-                etl::push_heap(closest.begin(), closest.begin() + count, ByDistance());
+                result.push_back(candidate);
+                if (result.full() && trackedAircraft.size() > result.size())
+                {
+                    etl::make_heap(result.begin(), result.end(), ByDistance());
+                }
+            }
+            else if (ByDistance()(candidate, result.front()))
+            {
+                etl::pop_heap(result.begin(), result.end(), ByDistance());
+                result.back() = candidate;
+                etl::push_heap(result.begin(), result.end(), ByDistance());
             }
         }
-
-        for (size_t i = 0; i < count; ++i)
-        {
-            result.push_back(closest[i]);
-        }
-
-        return result;
     }
 };

@@ -1,8 +1,8 @@
 #pragma once
 
-#include <stdint.h>
-#include <limits.h>
-#include <math.h>
+#include <cstdint>
+#include <climits>
+#include <cmath>
 
 #include "ace/constants.hpp"
 #include "ace/coreutils.hpp"
@@ -10,7 +10,6 @@
 
 #include "etl/algorithm.h"
 #include "etl/array.h"
-#include "etl/unordered_map.h"
 
 /**
  * Lightweight per-aircraft path predictor for short radio reception gaps.
@@ -66,6 +65,7 @@ private:
             int16_t track = 0;
         };
 
+        GATAS::AircraftAddress address{};
         etl::array<HistorySample, HISTORY_SIZE> history = {};
         mutable CachedPrediction cachedPrediction = {};
         float estimatedTurnRateDegPerSec = 0.0f;
@@ -79,7 +79,10 @@ private:
         void push(const GATAS::AircraftPositionInfo &sample)
         {
             history[nextHistoryIndex] = toHistorySample(sample);
-            nextHistoryIndex = static_cast<uint8_t>((nextHistoryIndex + 1) % HISTORY_SIZE);
+            if (++nextHistoryIndex == HISTORY_SIZE)
+            {
+                nextHistoryIndex = 0;
+            }
             if (historyCount < HISTORY_SIZE)
             {
                 historyCount += 1;
@@ -87,15 +90,20 @@ private:
             invalidateCache();
         }
 
+        size_t latestIndex() const
+        {
+            return nextHistoryIndex == 0 ? HISTORY_SIZE - 1 : nextHistoryIndex - 1;
+        }
+
         void replaceLatest(const GATAS::AircraftPositionInfo &sample)
         {
-            history[(nextHistoryIndex + HISTORY_SIZE - 1) % HISTORY_SIZE] = toHistorySample(sample);
+            history[latestIndex()] = toHistorySample(sample);
             invalidateCache();
         }
 
         const HistorySample &latest() const
         {
-            return history[(nextHistoryIndex + HISTORY_SIZE - 1) % HISTORY_SIZE];
+            return history[latestIndex()];
         }
 
         const HistorySample *previous(size_t stepsBack) const
@@ -105,7 +113,8 @@ private:
                 return nullptr;
             }
 
-            return &history[(nextHistoryIndex + HISTORY_SIZE - 1 - stepsBack) % HISTORY_SIZE];
+            const size_t index = latestIndex();
+            return &history[(index < stepsBack ? index + HISTORY_SIZE : index) - stepsBack];
         }
 
         void invalidateCache()
@@ -119,14 +128,17 @@ private:
             sample.timestamp = position.timestamp;
             sample.groundSpeed = position.groundSpeed;
             sample.hTurnRate = position.hTurnRate;
-            sample.track = normalizeTrack(static_cast<float>(position.track));
+            sample.track = position.track >= 0 && position.track < 360
+                               ? position.track
+                               : normalizeTrack(static_cast<float>(position.track));
             return sample;
         }
     };
 
-    using TrackMap = etl::unordered_map<GATAS::AircraftAddress, TrackState, SIZE>;
-
-    TrackMap tracks_;
+    // Six slots in production. An empty history marks a free slot, so
+    // address zero is valid and removal never moves another track.
+    etl::array<TrackState, SIZE> tracks_{};
+    size_t used_ = 0;
     bool enabledFlag = true;
 
     static float clampTurnRate(float turnRateDegPerSec)
@@ -161,29 +173,25 @@ private:
 
     static bool isExpired(uint32_t lastTimestampUs, uint32_t nowUs)
     {
-        return CoreUtils::isUsReached(lastTimestampUs + MAX_PREDICTION_AGE_US, nowUs);
+        return CoreUtils::usToReference(lastTimestampUs + MAX_PREDICTION_AGE_US, nowUs) <= 0;
     }
 
-    typename TrackMap::iterator findActiveTrack(GATAS::AircraftAddress address, uint32_t nowUs)
+    size_t findIndex(GATAS::AircraftAddress address) const
     {
-        auto it = tracks_.find(address);
-        if (it != tracks_.end())
+        for (size_t i = 0; i < SIZE; ++i)
         {
-            if (it->second.historyCount == 0 || isExpired(it->second.latest().timestamp, nowUs))
+            if (tracks_[i].historyCount && tracks_[i].address == address)
             {
-                tracks_.erase(it);
-                return tracks_.end();
+                return i;
             }
         }
-        return it;
+        return SIZE;
     }
 
-    void reclaimExpiredIfFull(uint32_t nowUs)
+    void release(TrackState &state)
     {
-        if (tracks_.full())
-        {
-            maintenance(nowUs);
-        }
+        state.historyCount = 0;
+        --used_;
     }
 
     static bool turnRateFromSegment(const HistorySample &from, const HistorySample &to, float &turnRateDegPerSec)
@@ -291,29 +299,57 @@ private:
         lon = CoreUtils::wrapLonDelta(originLon + eastMeters / (111321.0f * cosLat));
     }
 
-    bool removeFarthestIfCloser(uint32_t candidateDistance)
+    TrackState *acquire(const GATAS::AircraftPositionInfo &position)
     {
-        if (!tracks_.full())
+        TrackState *available = nullptr;
+        for (auto &state : tracks_)
         {
-            return true;
-        }
-
-        auto farthest = tracks_.end();
-        for (auto it = tracks_.begin(); it != tracks_.end(); ++it)
-        {
-            if (farthest == tracks_.end() || farthest->second.priorityDistance < it->second.priorityDistance)
+            if (!state.historyCount)
             {
-                farthest = it;
+                available = &state;
+            }
+            else if (state.address == position.address)
+            {
+                if (!isExpired(state.latest().timestamp, position.timestamp))
+                {
+                    return &state;
+                }
+                release(state);
+                available = &state;
+                break;
             }
         }
 
-        if (farthest == tracks_.end() || candidateDistance >= farthest->second.priorityDistance)
+        // Only a miss at capacity may reclaim unrelated histories.
+        if (!available)
         {
-            return false;
+            TrackState *farthest = nullptr;
+            for (auto &state : tracks_)
+            {
+                if (isExpired(state.latest().timestamp, position.timestamp))
+                {
+                    release(state);
+                    available = &state;
+                }
+                else if (!farthest || state.priorityDistance > farthest->priorityDistance)
+                {
+                    farthest = &state;
+                }
+            }
+            if (!available)
+            {
+                if (!farthest || position.distanceFromOwn >= farthest->priorityDistance)
+                {
+                    return nullptr;
+                }
+                release(*farthest);
+                available = farthest;
+            }
         }
-
-        tracks_.erase(farthest);
-        return true;
+        *available = TrackState{};
+        available->address = position.address;
+        ++used_;
+        return available;
     }
 
 public:
@@ -337,24 +373,12 @@ public:
      */
     bool update(const GATAS::AircraftPositionInfo &position)
     {
-        auto it = findActiveTrack(position.address, position.timestamp);
-        if (it == tracks_.end())
+        auto *track = acquire(position);
+        if (!track)
         {
-            reclaimExpiredIfFull(position.timestamp);
-            if (!removeFarthestIfCloser(position.distanceFromOwn))
-            {
-                return false;
-            }
-
-            TrackState state;
-            state.priorityDistance = position.distanceFromOwn;
-            state.push(position);
-            refreshTurnRate(state);
-            tracks_.insert({position.address, state});
-            return true;
+            return false;
         }
-
-        TrackState &state = it->second;
+        TrackState &state = *track;
         if (state.historyCount > 0)
         {
             int32_t orderUs = static_cast<int32_t>(position.timestamp - state.latest().timestamp);
@@ -407,14 +431,14 @@ public:
         }
 
         GATAS::AircraftAddress address = position.address;
-        auto it = tracks_.find(address);
-        if (it == tracks_.end())
+        const auto index = findIndex(address);
+        if (index == SIZE)
         {
             // No predictor history exists for this aircraft, so keep the measured position.
             return position;
         }
 
-        const TrackState &state = it->second;
+        const TrackState &state = tracks_[index];
         if (state.historyCount == 0)
         {
             // The track has no usable samples, so there is nothing to extrapolate from.
@@ -495,36 +519,36 @@ public:
      */
     void maintenance(uint32_t nowUs)
     {
-        for (auto it = tracks_.begin(); it != tracks_.end();)
+        for (auto &state : tracks_)
         {
-            if (it->second.historyCount == 0 || isExpired(it->second.latest().timestamp, nowUs))
+            if (state.historyCount && isExpired(state.latest().timestamp, nowUs))
             {
-                it = tracks_.erase(it);
-            }
-            else
-            {
-                ++it;
+                release(state);
             }
         }
     }
 
     void remove(GATAS::AircraftAddress address)
     {
-        tracks_.erase(address);
+        const auto index = findIndex(address);
+        if (index != SIZE)
+        {
+            release(tracks_[index]);
+        }
     }
 
     bool contains(GATAS::AircraftAddress address) const
     {
-        return tracks_.find(address) != tracks_.end();
+        return findIndex(address) != SIZE;
     }
 
     bool full() const
     {
-        return tracks_.full();
+        return used_ == SIZE;
     }
 
     size_t size() const
     {
-        return tracks_.size();
+        return used_;
     }
 };

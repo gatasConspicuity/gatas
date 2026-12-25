@@ -130,8 +130,8 @@
 #define GATAS_EMAFLOAT_K_FACTOR_2PS ( 1.2f )
 
 // Maximum radios that can be controlled
-#define GATAS_MAX_RADIOS ( 2 )
-// Maximum number of datasources per radio that can be handled
+#define GATAS_MAX_RADIOS ( 3 )
+// Maximum number of protocols per radio that can be handled
 #define GATAS_MAX_SOURCE_PER_RADIO ( 3 )
 
 // Maximum time the system will start scanning. If a scan result was found, then scanning will stop  aswell.
@@ -141,7 +141,7 @@
 #define GATAS_MAX_BLUETOOTH_CONNECTIONS ( 3 )
 
 // Signature for Flash configuration. When this signature changes, a compete new and fresh configuration will be loaded
-// Make sure this value is the same as in gatas_default_config.json
+// Make sure this value is the same as in gatas_default_config.ini
 #define GATAS_FLASH_SIGNATURE ( 250801 )
 
 // Hard coded so we have more control of the version number for each release

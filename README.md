@@ -1,158 +1,123 @@
 # GATAS Conspicuity Device
 
-[![Build GaTas](https://github.com/rvt/openace/actions/workflows/ci.yml/badge.svg)](https://github.com/rvt/openace/actions/workflows/ci.yml)Release![version](https://img.shields.io/badge/version-v3.7.0-green)
+[![Build GATAS](https://github.com/rvt/openace/actions/workflows/ci.yml/badge.svg)](https://github.com/rvt/openace/actions/workflows/ci.yml)
+![version](https://img.shields.io/badge/upcoming-v4.0.0-blue)
 
 [<img src="doc/img/Discord-Logo-Blurple.png" height="45px">](https://discord.gg/J6mXTcWndS)
 
-[📋 Changelog](./CHANGELOG.md) | [🎯 Wiki](https://gatasconspicuity.github.io/gatasDoc/)
+[📋 Changelog](./CHANGELOG.md) | [🎯 Wiki](https://gatasconspicuity.github.io/gatasDoc/) | [Testing](testing/README.md)
 
-GATAS is a conspicuity device for general aviation. It transmits and receives OGN, FLARM, ADS-L, and
-FANET, and can receive additional ADS-B traffic through GATAS Connect. It forwards traffic to
-electronic flight bags (EFBs) such as SkyDemon over GDL90 on Wi-Fi or NMEA on Bluetooth or Wi-Fi.
+**Upgrading to 4.0.0 requires [manual reconfiguration](doc/ini-configuration.md).** Save your current settings for reference before upgrading. Legacy JSON profiles cannot be imported.
+
+GATAS is an experimental conspicuity device for general aviation. It transmits and receives OGN,
+FLARM, ADS-L, and FANET. It can also receive ADS-B traffic from a compatible 1090 MHz LR2021
+receiver, GATAS Connect, or a Dump1090 TCP feed. ADS-B is receive-only: GATAS does not transmit
+ADS-B.
 
 GATAS runs on Raspberry Pi RP2040 and RP2350 microcontrollers. It supports a custom PCB with two
-transceivers or a single-transceiver setup using Waveshare modules. Supported radio protocols share
+transceivers or single-transceiver setups using Waveshare modules. Supported radio protocols share
 airtime on each transceiver. You can store profiles for multiple aircraft and select the active
-aircraft through the built-in web interface or GATAS Server.
+aircraft through the built-in web interface or GATAS Server. Traffic can be forwarded to electronic
+flight bags (EFBs) over GDL90 on Wi-Fi or Bluetooth, or NMEA over Bluetooth or TCP on Wi-Fi,
+depending on the selected service and EFB.
 
-## What's new in v3.7.0
+## Current capabilities
 
-- GATAS Connect automatically streams GDL90 to subscribed Bluetooth clients when Bluetooth output
-  is active. Wi-Fi GDL90 can run at the same time.
-- Ownship position reports include standard pressure altitude when the onboard sensor has a fresh
-  reading. This requires a GATAS Server that supports ownship V3.
-- New RP2040 and RP2350 builds default to 266 MHz. [Firmware clock options](./doc/build-clock.md)
+### Radio protocols
 
-[Full changelog](./CHANGELOG.md#v370---2026-11-23)
+| Protocol | Transmit | Receive | Notes |
+| --- | :---: | :---: | --- |
+| OGN | Yes | Yes | Shares radio airtime with other enabled protocols. |
+| FLARM | Yes | Yes | FLARM 2024 protocol support. |
+| ADS-L | Yes | Yes | Includes ADS-L Issue 2 groundstation uplink. |
+| FANET | Yes | Yes | Transmission and reception depend on aircraft and radio configuration. |
+| ADS-B | No | Yes | Receive-only; see [ADS-B reception](#ads-b-reception). |
 
-Powered by a Li-Ion battery, the device includes a PCB with a USB-C charger. The estimated battery
-life is between 6 and 10 hours, though this is subject to further testing.
+Enabled protocols share radio airtime. The adaptive scheduler can give more receive slots to
+protocols that are currently seeing traffic. Actual radio support depends on the fitted transceiver,
+antenna path, and board configuration.
 
-For FLARM it's current range has been t ested up to 24Km (see below screenshots) but on average a
-good 15Km can be expected. This will give you plenty of time to avoid the traffic. EFBs like
-SkyDemon can also send out audible traffic warnings.
+### ADS-B reception
 
-Note: Although it's primary design is based around GA traffic, there is nothing in the hardware to
-prevent other use cases like gliders, paragliders and hang gliders. The goal of the project is to be
-seen by transmitting different protocols and be able to see them.
+The ADS-B decoder accepts traffic through these inputs:
 
-| ![GATAS Server](doc/img/gatasServer.png)<br>Additional traffic via gatasServer                                                       | ![Sky Demon)](doc/img/skydemon-1.png) <br> soaring planes directly via FLARM                |
-|--------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------|
-| ![Showing Range](doc/img/web-showing-range.png) Showing range of 24Km                                                                | ![Sky Demon)](doc/img/firstversion.jpeg)<br> Two Tranceiver Version I have been flying with |
-| ![Gatas Server](doc/img/gatasServer_sel.png) <br> GATAS Server selecting Aircraft                                                    | ![All modules](doc/img/gatas-all-modules.png) <br> All modules                              |
-| ![GATAS Pulse](doc/img/pulse-components.png)  <br> [GATAS Pulse Build Instructions](https://github.com/rvt/openace/wiki/gatas-Pulse) | ![GATAS Pulse](doc/img/pulse-aquila.png) <br/> GATAS Pulse                                  |
+- **LR2021 radio:** direct 1090 MHz OOK reception is supported by configured LR2021 hardware
+  profiles. Enable the `ADSBDecoder` module and include `Ook1090` in the radio capabilities. See
+  [LR2021 setup](doc/lr2021.md) for hardware and profile details. A standard 868 MHz SX1262-only
+  radio cannot receive ADS-B.
+- **GATAS Connect:** receives internet-sourced traffic over the configured Wi-Fi or Bluetooth path.
+- **Dump1090:** accepts a TCP feed (port `30002` by default); this input is intended for development
+  and testing.
 
-> [!NOTE]
-> The screenshot of SkyDemon was taken from the car while driving for safety reasons. The screenshot
-> of the web interface showing the 24Km was taken while parked and the device placed on top of the
-> car
-> for better air-2-air visibility.
+GATAS receives ADS-B only; it does not transmit ADS-B. Received traffic can be passed to supported
+EFB output services. See the [GATAS wiki](https://gatasconspicuity.github.io/gatasDoc/) for setup
+guides.
 
-## ADS-L Issue 2 — Ground Station Mode & Traffic Uplink
+### Barometric pressure and altitude
 
-**New in 2.0.0**: GATAS now supports **ADS-L Issue 2** including ground station mode and traffic uplink. In ground
-station mode the device not only transmits its own position but also re-broadcasts received traffic
-back into the ADS-L network as uplink frames, making nearby traffic visible to other ADS-L
-participants that would otherwise be out of range. This includes any traffic received via Gatas Connect and thus showing additional MLAT traffic.
-This is ideal if you have glider fields and want to inform nearby traffic that a fields is active.
-A maximum of 10 aircraft closest to the groundstation will be relayed.
+GATAS can obtain ownship pressure altitude from a BMP280 or BMP580 pressure sensor. It can also use
+an estimate derived from nearby ADS-B reports when suitable recent reports are available. The
+onboard pressure sensor has priority. The GPS fix must be recent so pressure altitude can be matched
+to the current position.
 
-<img src="doc/img/groundstation.png" width="600">
-Base station mode is active and relaying additional traffic.
+Pressure altitude is used in ownship and traffic reports where the receiving protocol supports it.
+GATAS Connect sends measured sensor pressure altitude in ownship V3 reports when the server supports
+that message version. If pressure altitude is unavailable, the GDL90 service can use GPS-derived
+mean sea level (MSL) altitude as a configurable fallback. MSL altitude is not pressure altitude and
+must not be used for vertical separation or flight decisions. See the [BMP280 setup guide](https://gatasconspicuity.github.io/gatasDoc/bmp280/).
 
-## Radio Protocol Support
+## ADS-L groundstation mode
 
-Radio Protocol is the method used to communicate with other conspicuity devices
+When groundstation mode is enabled, GATAS can transmit its groundstation position and relay up to
+10 nearby aircraft as ADS-L Issue 2 uplink frames. Eligible traffic may come from radio reception or
+GATAS Connect. Configure the stationary site's height above GATAS in metres; this is not the field's
+elevation above sea level.
 
-| Radio Protocol.        | Send               | Receive            | Multi Protocol     |
-|------------------------|--------------------|--------------------|--------------------|
-| OGN                    | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: |
-| ADS-L                  | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: |
-| FLARM (2024)           | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: |
-| FANET                  | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: |
-| ADS-B via gatasConnect | :no_entry:         | :heavy_check_mark: | :heavy_minus_sign: |
-| PAW (2026 uses ADS-L)  | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: |
+## EFB and device connections
 
-\* Multi Protocol is a feature of GATAS that allows to enable multiple protocols both send and
-receive on a single transceiver by sharing the air time. The Transceiver will alternate between the
-different protocols and prioritize a specific protocol when it receives data for that protocol.
+GATAS provides several ways to send traffic and position data to other devices:
 
-**Adaptive Protocol Prioritisation (New in 2.0.0)**: GATAS now intelligently allocates more listening slots
-for protocols that are actively receiving traffic, increasing pings per aircraft and improving overall situational awareness.
+| Service | Connection | Data |
+| --- | --- | --- |
+| GDL90 service with GDLoverUDP | UDP over Wi-Fi | GDL90 traffic and ownship reports; pressure altitude when available, with configurable MSL fallback |
+| GATAS Connect | Bluetooth or UDP over Wi-Fi | GATAS traffic stream; Bluetooth clients can also subscribe to GDL90 when enabled |
+| DataPort with Bluetooth or AirConnect | Bluetooth or TCP over Wi-Fi | NMEA navigation and traffic sentences supported by the selected configuration |
 
-- Fanet support sending and receving including forwaring of FANET messages
-- gatasConnect is a protocol and service to receive additional traffic information via mobile
-  connection.
+Wi-Fi GDL90 and GATAS Connect Bluetooth output can operate at the same time. Bluetooth GDL90 is
+carried in the GATAS COBS stream for subscribed clients; it is not a raw serial GDL90 connection.
+No separate GDL90 bridge setting is needed. See the
+[GATAS Connect app guide](https://gatasconspicuity.github.io/gatasDoc/gatas-connect-app/) and
+[first-time setup](https://gatasconspicuity.github.io/gatasDoc/first-time-setup/).
 
-\* PAW legacy protocol is not supported, only their new ADS-L version
+## GATAS Connect and GATAS Server
 
-### Communication support
+GATAS Connect is currently free and available for Android and iPhone. Android downloads are
+published as APK releases on GitHub; iPhone users can join the public TestFlight beta. The Android
+app requires Android 7 or later, and the iPhone app requires iOS 18 or later.
 
-Communication support is what protocols are supported to other devices like electronic flight bags
-or other equipment.
+- [Download GATAS Connect for Android](https://github.com/gatasConspicuity/gatasConnectApp/releases)
+- [Join the GATAS Connect iPhone beta on TestFlight](https://testflight.apple.com/join/W2fBwwsR)
+- [App setup guide](https://gatasconspicuity.github.io/gatasDoc/gatas-connect-app/)
 
-| Protocol     | Send UDP over WIFI | Receive UDP over WIFI | Send Bluetooth     | Send TCP over WIFI | Receiver over TCP WIFI |
-|--------------|--------------------|-----------------------|--------------------|--------------------|------------------------|
-| GDL90        | :heavy_check_mark: | N/A                   | Via gatasConnect*  | N/A                | N/A                    |
-| AirConnect   | N/A                | N/A                   | :heavy_check_mark: | :heavy_check_mark: | N/A                    |
-| Dump1090     | N/A                | N/A                   | N/A                | N/A                | :heavy_check_mark:     |
-| gatasConnect | :heavy_check_mark: | :heavy_check_mark:    | :heavy_check_mark: | N/A                | :heavy_check_mark:     |
+The app connects directly to GATAS over Bluetooth. It can also use the phone's internet connection
+to deliver additional traffic to GATAS and connected EFBs. For the Wi-Fi route, configure Wi-Fi
+client access and the GATAS Connect module in the web interface.
 
-\* GDL90 is carried inside the GATAS COBS Bluetooth stream, not as a raw GDL90
-serial connection. GATAS automatically provides it to clients subscribed to the
-binary characteristic (FFE2), including GATAS Connect. No hardware bridge setting
-is required. The app's **Forward GDL90 to EFB** setting controls only forwarding
-to an EFB on the same phone or tablet; radar and alerts remain independent.
-Wi-Fi GDL90 output can run in parallel. Legacy `enableGdl90Bridge` values are
-ignored, including `false`; saving GatasConnect settings in the web interface
-removes that obsolete key.
+### App screenshots
 
-### Tested with Electronic Flight Bag
+These iPhone and Android screenshots use synthetic demonstration data; they do not show live traffic
+or weather.
 
-SkyDemon is tested regularly in flight. The table also lists other EFBs and the connections that
-have been tested with them.
+| Device overview | Traffic radar |
+| --- | --- |
+| ![GATAS Connect iPhone device overview](https://raw.githubusercontent.com/gatasConspicuity/gatasConnectApp/17c33b8f08065738cf5a46ae8bf12f31f016a801/docs/gallery/images/iphone/overview.png) | ![GATAS Connect iPhone traffic radar](https://raw.githubusercontent.com/gatasConspicuity/gatasConnectApp/17c33b8f08065738cf5a46ae8bf12f31f016a801/docs/gallery/images/iphone/radar.png) |
 
-| EFB              | GDL90 over WIFI    | Bluetooth          | DataPort (NMEA) WIFI | Note                                                     |
-|------------------|--------------------|--------------------|----------------------|----------------------------------------------------------|
-| SkyDemon         | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark:   | Tested Frequently during flight                          |
-| EasyVFR 4        | :heavy_check_mark: |                    |                      |                                                          |
-| ForeFlight       | :heavy_check_mark: |                    |                      | With part of ForeFLight extended spec and auto discovery |
-| XTrack           |                    | :heavy_check_mark: |                      | Tested for connectivity                                  |
-| Air navigation   | :heavy_check_mark: |                    |                      | Tested for connectivity                                  |
-| SeeYou Navigator |                    | :heavy_check_mark: |                      | GPS and traffic targets shown                            |
-
-> [!INFO]
-> Thanks to  [PocketFMS / EasyVFR](https://easyvfr4.aero/nl/) for providing a Developer license of EasyVFR 4 to help test GATAS GDL90
->
-
-
-## gatasConnect & gatasServer
-
-**gatasConnect** and **gatasServer** provide a lightweight UDP-based protocol for receiving
-additional traffic information.
-This is still somewhat experimental but up an running and usable, it's free for you to use on the pre-configured server. Just enable
-'gatasConnect' and ensure GATAS does have internet access via your mobile dev ice. Configure **Client** mode to connect to
-your mobile's access point, how cool is that!
+See the [full screenshot gallery](https://github.com/gatasConspicuity/gatasConnectApp/blob/main/docs/SCREENSHOTS.md).
 
 > [!TIP]
-> gatasConnect uses [https://airplanes.live](https://airplanes.live) to to deliver internet-based traffic to your GATAS
-> and into your EFB, including ADS-B Out and MLAT-derived traffic.
-> If you have the chance, please consider adding airplanes.live to your existing feed or creating a new one.
-> By doing so, you help improve traffic coverage for yourself and for others and contribute to safer flying.
+> GATAS Connect can deliver internet-sourced traffic, including ADS-B and MLAT-derived positions.
+> Coverage depends on available upstream data and network access.
 >
-
-## Features
-
-- Online web application to select your configured aircraft
-- Eliminates the need to manually connect to GATAS vi WIFI to choose an aircraft, saves time and
-  you can focus on flying.
-- Still compatible with GATAS aircraft selection via **gatas build in web service**
-- Future support for **automatic aircraft selection** based on correlated ADS-B traffic
-
-### Network Usage
-
-- **Transmit:** ~52 bytes/second
-- **Receive:** ~1024 bytes/second at 30 aircraft. (supports up to 30 nearby aircraft)
 
 ## Firmware clock selection
 
@@ -160,27 +125,42 @@ Firmware builds use 266 MHz by default on both RP2040 and RP2350, with matching
 wireless clock dividers. The SDK board clock (`Default`) and 200 MHz remain
 selectable. See [Firmware clock selection](doc/build-clock.md).
 
-## External Libraries and frameworks used
+## Build and development
 
-Most libraries are used 'as-is' Some of them have been slightly modified for performance reasons,
-compatibility or other reasons.
+See [For developers](https://gatasconspicuity.github.io/gatasDoc/for-developers/) for Docker build
+instructions. Firmware clock options are documented in [Firmware clock selection](doc/build-clock.md).
 
-1. Raspberry PI PICO
-   SDK [https://github.com/raspberrypi/pico-sdk](https://github.com/raspberrypi/pico-sdk)
-2. FreeRTOS, GATAS uses tasks and timers and avoids loops and runs in multi-core SMP
-   mode. [https://www.freertos.org](https://www.freertos.org)
-3. LWiP Pretty cool and sometimes confusing TCP/IP protocol
-   suite [https://savannah.nongnu.org/projects/lwip/](https://savannah.nongnu.org/projects/lwip/)
-4. ArduinoJSON for loading and storing
-   configuration [https://arduinojson.org](https://arduinojson.org)
-5. etlcpp pretty awesome library written by John
-   Wellbelove [https://www.etlcpp.com](https://www.etlcpp.com)
-6. libcrc [https://github.com/lammertb/libcrc](https://github.com/lammertb/libcrc)
-7. minmea for parsing NMEA
-   sentences [https://github.com/kosma/minmea/](https://github.com/kosma/minmea/)
-8. Catch2 for unit testing [https://github.com/catchorg/Catch2](https://github.com/catchorg/Catch2)
-8. Easy to use FANET implementation in
-   C++ [https://github.com/rvt/FANET](https://github.com/rvt/FANET)
+For all changes in this release, see the [changelog](./CHANGELOG.md). The current development
+version is 4.0.0; upgrading to it requires manual reconfiguration because legacy JSON profiles
+cannot be imported. Follow the [INI migration guide](doc/ini-configuration.md) before upgrading.
+
+## Tested electronic flight bags
+
+The following connection combinations have been checked by the project. Compatibility can depend
+on the EFB version and its device connection settings.
+
+| EFB | GDL90 over Wi-Fi | Bluetooth | NMEA over Wi-Fi | Notes |
+| --- | :---: | :---: | :---: | --- |
+| SkyDemon | Yes | Yes | Yes | Regularly tested in flight. |
+| EasyVFR 4 | Yes | — | — | GDL90 connection tested. |
+| ForeFlight | Yes | — | — | Uses the supported extended GDL90 specification and auto-discovery. |
+| XTrack | — | Yes | — | Bluetooth connectivity tested. |
+| Air Navigation | Yes | — | — | Connectivity tested. |
+| SeeYou Navigator | — | Yes | — | GPS and traffic targets shown. |
+
+## External libraries and frameworks
+
+GATAS is built on these libraries and frameworks. Some upstream components have local changes for
+performance or compatibility.
+
+- [Raspberry Pi Pico SDK](https://github.com/raspberrypi/pico-sdk)
+- [FreeRTOS](https://www.freertos.org/)
+- [lwIP](https://savannah.nongnu.org/projects/lwip/)
+- [Embedded Template Library (ETL)](https://www.etlcpp.com/)
+- [libcrc](https://github.com/lammertb/libcrc)
+- [minmea](https://github.com/kosma/minmea/), for NMEA sentence parsing
+- [Catch2](https://github.com/catchorg/Catch2), for desktop tests
+- [FANET C++ library](https://github.com/rvt/FANET)
 
 # GATAS Disclaimer
 
@@ -209,4 +189,3 @@ compatibility or other reasons.
 >
 > By using GATAS, you agree to the terms of this disclaimer and acknowledge that you are using the
 > device and its software at your own risk.
-

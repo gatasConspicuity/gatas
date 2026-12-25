@@ -21,6 +21,7 @@ Make the smallest readable change that fully solves the task. Start in the code 
 Updaet agents and changelog- Keep shared code compatible with the C++ standard configured for its desktop tests. The firmware build uses C++20, and many desktop test targets use C++17.
 - Design COBS messages as idempotent state notifications, not request/response exchanges. GATAS always provides the required current state; clients must not need to request it or correlate replies with requests or sessions.
 - Use fixed-size ETL containers and avoid introducing dynamic-allocation-heavy patterns into firmware code.
+- Keep all classes derived from `BaseModule`, directly or indirectly, as stateless as possible. Keep module-owned arrays and maps only when they serve the module's responsibility. Pass per-operation values through arguments, return values, or per-call callback context. Never use member variables as intermediate storage between calls, handlers, or callbacks.
 - Modules must not retain a reference or pointer to `Configuration`. Read configuration during construction and synchronously from `ConfigUpdatedMsg`, then copy only the values owned by the module. `Configuration` is not task-safe, so configuration access must remain in these controlled paths.
 - Use `float`, never `double`, in project code and tests.
 - Prefer ETL text facilities such as `etl::string_stream` and `etl::string_view`; do not use `std::snprintf`.
@@ -120,14 +121,13 @@ auto str = config.strValueByPath(defaultValue, "SectionName", "keyName");
 bool en = config.isModuleEnabled("ModuleName");
 ```
 
-The firmware build embeds `src/pico/gatas_default_config.json`, with an optional `src/pico/gatas_local_config.json` overlay. The top-level `modules` value is a comma-separated string of module names.
+The firmware build embeds `src/pico/gatas_default_config.ini`, with an optional `src/pico/gatas_local_config.ini` overlay. The `[Modules]` section has a comma-separated `modules` value.
 
 ### Hardware Abstraction Base Classes
 
 - `Radio`: radio transceiver base with lookup names `_Radio_0` through `_Radio_3`
 - `SpiModule`: SPI interface, `_SPI_0` and `_SPI_1`
 - `RtcModule`: RTC abstraction
-- `BinaryReceiver`: binary stream consumer base
 
 Use Pico SDK APIs for peripheral and hardware access. Keep interrupt handlers short and use only non-blocking, allocation-free operations in them. When handing off work between one producer and one consumer, prefer the existing ETL `queue_spsc_atomic` pattern where it fits.
 
@@ -145,11 +145,19 @@ Firmware code favors fixed-size containers and predictable memory behavior. Pref
 
 ## GDL90 Nearby-Traffic Altitude Decision
 
-- Use `CoreUtils::resolveTrafficAltitude(...)` for GDL90 traffic. It prefers the target’s pressure altitude, then applies the target–ownship ellipsoid height difference to ownship pressure altitude when available. If both pressure sources are unavailable and MSL fallback is enabled, using ownship geoid separation for nearby traffic is an accepted approximation. Revisit this decision if traffic is reported over substantially larger distances or if an aircraft-specific geoid separation becomes available.
+- Use `CoreUtils::resolveTrafficAltitude(...)` for GDL90 traffic. When ownship pressure altitude is unavailable and MSL fallback is enabled (the default), use MSL for both ownship and traffic, even if the target reports pressure altitude. Using ownship geoid separation for nearby traffic is an accepted approximation. Otherwise prefer target pressure altitude, then apply the target–ownship ellipsoid height difference to ownship pressure altitude when available. Revisit this decision if traffic is reported over substantially larger distances or if an aircraft-specific geoid separation becomes available.
 
 ## Testing Notes
 
+- Keep device tests, simulators, monitoring tools and test procedures under `testing/`. Update [the testing index](testing/README.md) when adding or moving them.
 - Desktop tests use Catch2 with mocks in `src/lib/mocks/` for FreeRTOS, pico-sdk, and hardware APIs.
+- Put reusable Pico SDK, hardware and lwIP mock headers in `src/lib/mocks/`,
+  including `pico/cyw43_arch.h`, `pico/stdlib.h`, `hardware/i2c.h`, `lwip/def.h`, `lwip/dns.h`,
+  `lwip/ip_addr.h`, `lwip/pbuf.h` and `lwip/udp.h`. Keep test-specific state
+  and behavior in fixtures; use a target-specific mock include directory only
+  when that test needs behavior different from the shared stub. Prefer the
+  shared header over duplicating a platform header under a test directory.
+- Unit tests under `src/lib` may include headers and compile or link production code from their own module and the shared `core`, `utils`, and `config` modules. Use real INI parsing when configuration behavior matters and `MockConfig` when the test only needs preset values. Use mocks or fakes for other firmware modules. Keep tests that exercise real interactions between feature modules under `testing/integration/`.
 - Top-level desktop test aggregation is defined in `src/CMakeLists.txt`.
 - When changing a module that already has tests, run the relevant existing tests. Add or update focused coverage when a behavior change or regression needs it.
 - Keep desktop tests deterministic and independent of the Pico SDK. Use the existing mocks or simple fakes and avoid sleeps, timing assumptions, and direct peripheral access.
@@ -163,7 +171,7 @@ Firmware code favors fixed-size containers and predictable memory behavior. Pref
 | `src/lib/core/ace/messages.hpp` | Core message type definitions |
 | `src/lib/gatas_module.cmake` | Template/pattern for new modules |
 | `src/pico/main.cpp` | Firmware entry point and module instantiation |
-| `src/pico/gatas_default_config.json` | Embedded configuration defaults |
+| `src/pico/gatas_default_config.ini` | Embedded configuration defaults |
 | `src/lib/mocks/` | Desktop test mocks |
 | `src/SystemGUI/` | Web Interface |
 | `doc/message-bus.md` | Message bus flow documentation |
@@ -174,7 +182,7 @@ Firmware code favors fixed-size containers and predictable memory behavior. Pref
 2. Follow an existing module pattern such as `src/lib/ogn/`
 3. Add a `CMakeLists.txt` that includes `src/lib/gatas_module.cmake` and calls `gatas_add_module(...)`
 4. Add the new subdirectory to `src/lib/CMakeLists.txt`
-5. Link the target in `src/pico/CMakeLists.txt` and wire registration, construction, and loading in `src/pico/main.cpp`. Update the JSON defaults if the module needs settings or should be enabled by default.
+5. Link the target in `src/pico/CMakeLists.txt` and wire registration, construction, and loading in `src/pico/main.cpp`. Update the INI defaults if the module needs settings or should be enabled by default.
 6. Add or extend desktop tests when the module has logic that can be validated off-target
 
 ## Message Bus Diagram Maintenance
@@ -183,4 +191,4 @@ Search for the affected message type across headers and implementations, for exa
 
 ## Vendor Dependencies
 
-Vendored libraries live under `src/vendor/` and include ETL, ArduinoJson, FANET, FLARM, gdl90, libcrc, libmodes, and others. External runtime dependencies such as Pico SDK and FreeRTOS are supplied via environment variables for firmware builds.
+Vendored libraries live under `src/vendor/` and include ETL, FANET, FLARM, gdl90, libcrc, libmodes, and others. External runtime dependencies such as Pico SDK and FreeRTOS are supplied via environment variables for firmware builds.

@@ -47,26 +47,20 @@ const char *postConstructToString(GATAS::PostConstruct value)
 
 BaseModule::BaseModule(etl::imessage_bus &bus_, const etl::string_view name_) : bus(bus_), moduleName(name_)
 {
-    // Mutex not needed, Modules are only created single core during startup
-    {
-        if (BaseModule::moduleLoaderMap.full())
-        {
-            GATAS_WARN("More than %d modules registered\n", MAX_MODULES);
-        }
-        else
-        {
-            BaseModule::moduleLoaderMap[name_].module = this;
-        }
-    }
 }
 
 GATAS::PostConstruct BaseModule::startAndRegister(const etl::string_view registeredName)
 {
+    const auto i = moduleIndex(registeredName);
+    if (i == definitions.size())
+    {
+        return GATAS::PostConstruct::CONFIG_ERROR;
+    }
     start();
-    const auto result = moduleLoaderMap[registeredName].result;
+    const auto result = statuses[i].result;
     if (result == GATAS::PostConstruct::NA)
     {
-        setModuleStatus(registeredName, this);
+        statuses[i] = {GATAS::PostConstruct::OK, this};
         return GATAS::PostConstruct::OK;
     }
     return result;
@@ -75,25 +69,19 @@ GATAS::PostConstruct BaseModule::startAndRegister(const etl::string_view registe
 BaseModule *BaseModule::moduleByName(const BaseModule &that, const etl::string_view requesting)
 {
     (void)that;
-    // GATAS_INFO("Looking %s depends on %s\n", that.name(), requesting);
-    // Look for it's direct name ex:AceSpi
-    if (auto guard = SemaphoreGuard(portMAX_DELAY, BaseModule::baseMutex))
+    if (auto guard = SemaphoreGuard(portMAX_DELAY, baseMutex))
     {
-
-        if (BaseModule::moduleLoaderMap.contains(requesting))
+        const auto i = moduleIndex(requesting);
+        if (i < definitions.size() && statuses[i].result == GATAS::PostConstruct::OK)
         {
-            auto module = BaseModule::moduleLoaderMap[requesting];
-            if (module.result == GATAS::PostConstruct::OK)
-            {
-                return module.module;
-            }
+            return statuses[i].module;
         }
-        // Look for it's provider name eg: _SPI
-        for (auto it = BaseModule::moduleLoaderMap.cbegin(); it != BaseModule::moduleLoaderMap.cend(); it++)
+        // Providers such as _SPI_0 are aliases of successfully started devices.
+        for (const auto &status : statuses)
         {
-            if (it->second.result == GATAS::PostConstruct::OK && (it->second.module != nullptr) && (it->second.module->name() == requesting))
+            if (status.result == GATAS::PostConstruct::OK && status.module && status.module->name() == requesting)
             {
-                return it->second.module;
+                return status.module;
             }
         }
         GATAS_WARN("Module %s requests dependecy on %s but it is not registered ", that.name().cbegin(), requesting.cbegin());

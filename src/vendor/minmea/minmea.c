@@ -212,16 +212,30 @@ bool minmea_scan(const char *sentence, const char *format, ...)
                     value *= sign;
 
                 *va_arg(ap, struct minmea_float *) = (struct minmea_float) {value, scale};
+                if (field)
+                    sentence = field;
             } break;
 
             case 'i': { // Integer value, default 0 (int).
                 int value = 0;
 
                 if (field) {
-                    char *endptr;
-                    value = strtol(field, &endptr, 10);
-                    if (minmea_isfield(*endptr))
-                        goto parse_error;
+                    const char *p = field;
+                    int fast = 0;
+                    // Four decimal digits fit even when int is 16 bits.
+                    while (*p >= '0' && *p <= '9' && p - field < 4) {
+                        fast = fast * 10 + (*p++ - '0');
+                    }
+                    if (p != field && !minmea_isfield(*p)) {
+                        value = fast;
+                        sentence = p;
+                    } else {
+                        char *endptr;
+                        value = strtol(field, &endptr, 10);
+                        if (minmea_isfield(*endptr))
+                            goto parse_error;
+                        // strtol can skip a newline. Let next_field find the boundary.
+                    }
                 }
 
                 *va_arg(ap, int *) = value;
@@ -233,6 +247,7 @@ bool minmea_scan(const char *sentence, const char *format, ...)
                 if (field) {
                     while (minmea_isfield(*field))
                         *buf++ = *field++;
+                    sentence = field;
                 }
 
                 *buf = '\0';
@@ -265,12 +280,9 @@ bool minmea_scan(const char *sentence, const char *format, ...)
                         if (!isdigit((unsigned char) field[f]))
                             goto parse_error;
 
-                    char dArr[] = {field[0], field[1], '\0'};
-                    char mArr[] = {field[2], field[3], '\0'};
-                    char yArr[] = {field[4], field[5], '\0'};
-                    d = strtol(dArr, NULL, 10);
-                    m = strtol(mArr, NULL, 10);
-                    y = strtol(yArr, NULL, 10);
+                    d = (field[0] - '0') * 10 + field[1] - '0';
+                    m = (field[2] - '0') * 10 + field[3] - '0';
+                    y = (field[4] - '0') * 10 + field[5] - '0';
                 }
 
                 date->day = d;
@@ -289,12 +301,9 @@ bool minmea_scan(const char *sentence, const char *format, ...)
                         if (!isdigit((unsigned char) field[f]))
                             goto parse_error;
 
-                    char hArr[] = {field[0], field[1], '\0'};
-                    char iArr[] = {field[2], field[3], '\0'};
-                    char sArr[] = {field[4], field[5], '\0'};
-                    h = strtol(hArr, NULL, 10);
-                    i = strtol(iArr, NULL, 10);
-                    s = strtol(sArr, NULL, 10);
+                    h = (field[0] - '0') * 10 + field[1] - '0';
+                    i = (field[2] - '0') * 10 + field[3] - '0';
+                    s = (field[4] - '0') * 10 + field[5] - '0';
                     field += 6;
 
                     // Extra: fractional time. Saved as microseconds.
@@ -354,8 +363,12 @@ enum minmea_sentence_id minmea_sentence_id(const char *sentence, bool strict)
         return MINMEA_INVALID;
 
     char type[6];
-    if (!minmea_scan(sentence, "t", type))
-        return MINMEA_INVALID;
+    for (int i = 0; i < 5; i++) {
+        if (!minmea_isfield(sentence[i + 1]))
+            return MINMEA_INVALID;
+        type[i] = sentence[i + 1];
+    }
+    type[5] = '\0';
 
     if (!strcmp(type+2, "GBS"))
         return MINMEA_SENTENCE_GBS;
