@@ -19,7 +19,7 @@
       "name": "sub-ghz-radio-protocols",
       "type": "protocol_transceiver",
       "boards": ["gatas_custom", "gatas_dual_lr2021"],
-      "protocols": ["FLARM", "ADSL", "OGN"],
+      "protocols": ["FLARM", "ADSL", "OGN", "FANET"],
       "directions": ["1-to-2", "2-to-1"]
     },
     {

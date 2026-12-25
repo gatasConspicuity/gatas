@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <stdio.h>
 #include <malloc.h>
+#include <utility>
 
 /* FreeRTOS. */
 #include "FreeRTOS.h"
@@ -70,7 +71,6 @@ const char *GATAS_BUILD_TIMESTAMP = BUILD_TIMESTAMP;
 const char *GATAS_BUILD_GIT_TAG = BUILD_GIT_TAG;
 const uint32_t GATAS_BUILD_TIMESTAMP_EPOCH = BUILD_TIMESTAMP_EPOCH;
 
-
 void etlcpp_receive_error(const etl::exception &e)
 {
     printf("ETLCPP error was %s in file %s at line %d\n", e.what(), e.file_name(), e.line_number());
@@ -84,11 +84,13 @@ uint32_t getTotalHeap(void)
 
 uint32_t getFreeHeap(void)
 {
-    auto m = mallinfo();
-    return getTotalHeap() - m.uordblks;
+    const auto heapSize = getTotalHeap();
+    const auto allocated = mallinfo().uordblks;
+    return allocated <= heapSize ? heapSize - allocated : 0;
 }
 
-static constexpr auto moduleTable = [] {
+static constexpr auto moduleTable = []
+{
     constexpr BaseModule::ModuleDefinition fixed[] = {
         {AceSpi::NAMES[0], true},
         {AceSpi::NAMES[1], true},
@@ -134,12 +136,14 @@ static constexpr auto moduleTable = [] {
         table[index++] = {Lr2021::NAMES[i], !Lr2021::SCHEDULER_ONLY};
     }
     // Keep the Monitor and postStart order independent of the startup sequence.
-    std::sort(table.begin(), table.end(), [](const auto &a, const auto &b) { return a.name < b.name; });
+    std::sort(table.begin(), table.end(), [](const auto &a, const auto &b)
+              { return a.name < b.name; });
     return table;
 }();
 
 static_assert(std::adjacent_find(moduleTable.begin(), moduleTable.end(),
-                                 [](const auto &a, const auto &b) { return a.name == b.name; }) == moduleTable.end(),
+                                 [](const auto &a, const auto &b)
+                                 { return a.name == b.name; }) == moduleTable.end(),
               "Duplicate module name");
 
 namespace
@@ -164,9 +168,7 @@ BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configurat
 {
     // clang-format off
     if (name == Ogn1::NAME)
-    {
         return new Ogn1(bus, config, ownshipState);
-    }
     if (name == FanetAce::NAME)
         return new FanetAce(bus, config, ownshipState);
     if (name == ADSLAce::NAME)
@@ -176,9 +178,7 @@ BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configurat
     if (name == AirConnect::NAME)
         return new AirConnect(bus, config);
     if (name == GatasConnect::NAME)
-    {
         return new GatasConnect(bus, config, ownshipState);
-    }
     if (name == GatasConnectUDP::NAME)
         return new GatasConnectUDP(bus, config);
     if (name == Bluetooth::NAME)
@@ -213,7 +213,10 @@ BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configurat
     {
         if (name == Sx1262::NAMES[i] || name == Lr2021::NAMES[i])
         {
-            if (name == Sx1262::NAMES[i]) { return new Sx1262(bus, config, i, runtimeRadio); }
+            if (name == Sx1262::NAMES[i])
+                {
+                    return new Sx1262(bus, config, i, runtimeRadio);
+                }
             return new Lr2021(bus, config, i, runtimeRadio);
         }
     }
@@ -494,7 +497,7 @@ static void loadModules(void *arg)
     vTaskDelete(nullptr);
 }
 
-#if configGENERATE_RUN_TIME_STATS == 1 && configSHOW_RUN_TIME_STATS == 1
+#if configGENERATE_RUN_TIME_STATS == 1
 namespace
 {
     struct PreviousTaskRuntime
@@ -694,7 +697,7 @@ void vLaunch(void)
     vTaskCoreAffinitySet(task, 1);
 
     // Dump some CPU diagnostics to terminal of all running tasks
-#if configGENERATE_RUN_TIME_STATS == 1 && configSHOW_RUN_TIME_STATS == 1
+#if configGENERATE_RUN_TIME_STATS == 1
     if (xTaskCreate(vDiagnosticsTask, "DiagTask", configMINIMAL_STACK_SIZE + 64, nullptr, tskIDLE_PRIORITY, nullptr) != pdPASS)
     {
         printf("Failed to create diagnostics task\n");

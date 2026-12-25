@@ -10,11 +10,7 @@
 
 namespace
 {
-#ifdef GATAS_MODE_S
     constexpr bool classifyModeS = true;
-#else
-    constexpr bool classifyModeS = false;
-#endif
 
     bool freshOwnship(uint32_t timestamp)
     {
@@ -531,7 +527,7 @@ void ADSBDecoder::modeSData(etl::string_stream &stream) const
         snapshot = modeS;
     }
     stream << "{\"mode\":\"" << (classifyModeS ? "MODE_S" : "DF17") << "\"";
-#ifdef GATAS_MODE_S_PROFILE
+#if configGENERATE_RUN_TIME_STATS == 1
     stream << ",\"uptimeUs\":" << CoreUtils::timeUs32Raw() << ",\"idleUs\":" << ulTaskGetIdleRunTimeCounter();
 #endif
     stream << ",\"decodeUs\":" << snapshot.decodeUs << ",\"maxDecodeUs\":" << snapshot.maxDecodeUs;

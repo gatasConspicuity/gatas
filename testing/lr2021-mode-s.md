@@ -122,13 +122,12 @@ within 10 km horizontally and 750 m vertically when admitted.
 ## Build and flash
 
 Run from `firmware/src/pico` with the project Pico SDK and FreeRTOS environment.
-For B change OFF to ON for GATAS_MODE_S. For instrumented comparisons enable
-GATAS_MODE_S_PROFILE for both builds. That adds the FreeRTOS microsecond runtime
-counter without the UART task. Explicitly turn both options off to restore A.
-CMake caches both settings.
+For B set `GATAS_MODE_S=ON`. For instrumented comparisons set
+`GENERATE_RUN_TIME_STATS=ON` in both builds. This enables the FreeRTOS microsecond
+runtime counter and the task diagnostics report. CMake caches both settings.
 
 ```sh
-rtk proxy cmake -S . -B Release_build_2040 -G Ninja -DCMAKE_BUILD_TYPE=Release -DPICO_PLATFORM=rp2040 -DPICO_BOARD=pico_w -DGATAS_UART_OVER_USB=1 -DGATAS_MODE_S=OFF -DGATAS_MODE_S_PROFILE=OFF
+rtk proxy cmake -S . -B Release_build_2040 -G Ninja -DCMAKE_BUILD_TYPE=Release -DPICO_PLATFORM=rp2040 -DPICO_BOARD=pico_w -DGATAS_UART_OVER_USB=1 -DGATAS_MODE_S=OFF -DGENERATE_RUN_TIME_STATS=OFF
 rtk proxy ninja -C Release_build_2040
 ```
 

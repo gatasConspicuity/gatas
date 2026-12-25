@@ -87,7 +87,7 @@ def load_plan(path: Path) -> list[ProtocolTest | AdsbReceiveTest]:
             if (not isinstance(pair, list) or len(pair) != 2 or any(not isinstance(x, str) for x in pair)
                     or pair[0] == pair[1] or any(x not in boards for x in pair)):
                 raise ValueError(f"test {name}: boards must name two different configured boards")
-            protocols = choices(entry.get("protocols"), {"FLARM", "ADSL", "OGN"}, f"test {name}: protocols")
+            protocols = choices(entry.get("protocols"), {"FLARM", "ADSL", "OGN", "FANET"}, f"test {name}: protocols")
             directions = choices(entry.get("directions"), {"1-TO-2", "2-TO-1"}, f"test {name}: directions")
             result.append(ProtocolTest(name, (boards[pair[0]], boards[pair[1]]), protocols, directions))
         else:

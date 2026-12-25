@@ -14,7 +14,7 @@ def test_two_board_plan_lists_both_sx1262_radios_and_lr2021_adsb_receiver() -> N
     assert len(tests) == 2
     check = tests[0]
     assert tuple(board.name for board in check.boards) == ("gatas_custom", "gatas_dual_lr2021")
-    assert check.protocols == ("FLARM", "ADSL", "OGN")
+    assert check.protocols == ("FLARM", "ADSL", "OGN", "FANET")
     assert check.directions == ("1-TO-2", "2-TO-1")
     assert check.boards[0].radios == ("Sx1262_0", "Sx1262_1")
     assert check.boards[1].radios == ("Lr2021_0", "Lr2021_1")

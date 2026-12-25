@@ -73,7 +73,6 @@
 #define ETL_DEBUG ( 1 )
 #define ETL_CHECK_PUSH_POP ( 1)
 #define GATAS_LWIP_DEBUG ( 0 )
-#define GATAS_FREERTOS_DEBUG ( 1 )
 #define GATAS_DEBUG ( 1 )
 
 // Other's that could help debugging problems

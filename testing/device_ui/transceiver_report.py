@@ -68,8 +68,9 @@ class TransceiverReport:
         lines.extend([
             "",
             "Sent and received are radio packet counter changes during observation. Encoded and decoded are",
-            "protocol position counter changes, except ADS-B RX uses decoded for CRC-valid DF17 frames.",
-            "Peer seen indicates the requested peer for FLARM, ADS-L and OGN, or a valid DF17 for ADS-B.",
+            "protocol position counter changes for FLARM, ADS-L and OGN; FANET uses its protocol frame",
+            "send and receive counters. ADS-B RX uses decoded for CRC-valid DF17 frames.",
+            "Peer seen indicates the requested peer for FLARM, ADS-L, OGN and FANET, or a valid DF17 for ADS-B.",
             "Radio counters are not per aircraft, so received packets cannot all be attributed to the peer.",
             "A dash means no value was observed. Partial counts are the last successful readings.",
         ])

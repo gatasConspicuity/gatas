@@ -70,16 +70,15 @@ foreach(name ${TARGETS_IDIOMATIC_EXAMPLES})
     COMMAND ${UNIT_TEST})
 endforeach()
 
-target_compile_definitions(mode_s_test PRIVATE GATAS_MODE_S=1)
 
 configure_file(adsb.txt adsb.txt COPYONLY)
 
 set(ALL_EXAMPLE_TARGETS ${TARGETS_IDIOMATIC_EXAMPLES})
 
 foreach( name ${ALL_EXAMPLE_TARGETS} )
-  target_link_libraries( 
+  target_link_libraries(
     ${name}  PRIVATE
-    Catch2WithMain 
+    Catch2WithMain
     etl
     libmodes
     )

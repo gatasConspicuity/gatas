@@ -381,7 +381,7 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         {
             return;
         }
-#ifdef GATAS_MODE_S
+
         // The baseline already masks this byte. Verify it only at setup,
         // never in the RX_DONE drain or while another protocol owns the radio.
         uint32_t readback = 0;
@@ -391,7 +391,7 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
             halError = true;
             return;
         }
-#endif
+
         appliedOokGain = gain;
     }
     else

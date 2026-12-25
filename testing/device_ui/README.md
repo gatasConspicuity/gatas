@@ -23,9 +23,9 @@ OPENACE_DEVICE_URL=http://192.168.178.227 .venv/bin/pytest
 ```
 
 To run only the transceiver test, use the
-[two-board plan](board_plans/gatas_two_boards.json), which tests FLARM, ADS-L
-and OGN over both radio slots on each board, then checks ADS-B reception on the
-1090 MHz-capable LR2021_1 on board 143:
+[two-board plan](board_plans/gatas_two_boards.json), which tests FLARM, ADS-L,
+OGN and FANET over both radio slots on each board, then checks ADS-B reception
+on the 1090 MHz-capable LR2021_1 on board 143:
 
 ```bash
 cd /Volumes/ext/GATAS/firmware/testing/device_ui
@@ -51,9 +51,11 @@ Both devices must run **debug firmware**, have distinct aircraft addresses,
 clean configurations and matching RAM and flash. Configure `StaticGPS`
 latitude and longitude on both boards and ensure their configured NTP servers
 are reachable.
-They must enable the three protocol modules, both radio tuners and GpsDecoder.
-The protocol test selects radios that advertise Gfsk868 in their hardware
-profiles, including configured slots that are currently inactive. The
+They must enable the FLARM, ADS-L and OGN protocol modules, both radio tuners
+and GpsDecoder. FANET is enabled by the test when each board's firmware includes
+the `Fanet` module. The protocol test selects radios that advertise Gfsk868 in
+their hardware profiles; plans containing FANET also require Lora868. This
+includes configured slots that are currently inactive. The
 capability list does not establish what antenna is connected;
 ensure the selected radios' RF paths and antennas support sub-GHz TX and RX.
 The ADS-B receive test requires Ook1090 and ADSBDecoder on its selected board.
@@ -79,7 +81,9 @@ restored after the test. It pairs radios round-robin so every selected radio is
 tested in both directions for each protocol; it does not test every possible
 combination of radios. Each radio case requires at least three transmitted,
 received, encoded and decoded packets and a tracker entry for the transmitting
-board and protocol. ADS-B requires three received radio packets and one
+board and protocol. FANET encoded and decoded counts come from its protocol
+frame counters; the other protocols use aircraft position counters. ADS-B
+requires three received radio packets and one
 CRC-valid DF17 frame; the report records that decoded frame count and uses
 `DF17` as its source. Counters are not per-aircraft,
 so other traffic on the same protocol can contribute to the receive count;

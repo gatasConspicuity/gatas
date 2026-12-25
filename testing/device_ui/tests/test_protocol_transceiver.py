@@ -19,7 +19,8 @@ from transceiver_report import CaseResult, TransceiverReport
 
 
 PROTOCOLS = {"FLARM": ("Flarm", ("Flarm",)), "ADSL": ("ADSL", ("ADSL", "ADSL Hdr")),
-             "OGN": ("Ogn1", ("OGN",))}
+             "OGN": ("Ogn1", ("OGN",)), "FANET": ("Fanet", ("FANET",))}
+PROTOCOL_MODULES = {"FANET": ("Fanet",)}
 RADIO_NAME = re.compile(r"(?:Sx1262|Lr2021)_\d+")
 MIN_PACKETS = 3
 MIN_ADSB_VALID_FRAMES = 1
@@ -59,7 +60,8 @@ def selected_values(variable: str, available: tuple[str, ...]) -> list[str]:
     return values
 
 
-def read_board(url: str, radios: list[str] | None, capability: str = "Gfsk868") -> Board:
+def read_board(url: str, radios: list[str] | None,
+               required_capabilities: tuple[str, ...] = ("Gfsk868",)) -> Board:
     api = DeviceApi(url)
     status = api.wait_ready(timeout=15)
     assert status.get("debug") is True, f"{url}: debug firmware is required"
@@ -84,7 +86,8 @@ def read_board(url: str, radios: list[str] | None, capability: str = "Gfsk868") 
         for name in modules:
             if RADIO_NAME.fullmatch(name):
                 profile = api.get_section(f"{hardware['type']}.{name}")
-                if isinstance(profile, dict) and capability in profile.get("capabilities", []):
+                if isinstance(profile, dict) and all(capability in profile.get("capabilities", [])
+                                                     for capability in required_capabilities):
                     try:
                         api.get(f"/api/{name}.json")
                     except DeviceApiError as error:
@@ -92,14 +95,16 @@ def read_board(url: str, radios: list[str] | None, capability: str = "Gfsk868") 
                             continue
                         raise
                     radios.append(name)
-        assert radios, f"{url}: no active radio advertising {capability} found in the hardware profile"
+        assert radios, (f"{url}: no active radio advertising {', '.join(required_capabilities)} "
+                        "found in the hardware profile")
     tx_enabled = {}
     for radio in radios:
         assert RADIO_NAME.fullmatch(radio), f"{url}: unsupported radio name {radio!r}"
         profile = api.get_section(f"{hardware['type']}.{radio}")
         assert isinstance(profile, dict), f"{url}: {radio} is not defined in the active hardware profile"
-        capabilities = profile.get("capabilities", [])
-        assert capability in capabilities, f"{url}: {radio} does not advertise {capability}"
+        profile_capabilities = profile.get("capabilities", [])
+        for capability in required_capabilities:
+            assert capability in profile_capabilities, f"{url}: {radio} does not advertise {capability}"
         if radio in modules:
             monitor = api.get(f"/api/{radio}.json")
             assert not monitor.get("schedulerOnly:b"), f"{url}: {radio} is in scheduler-only mode"
@@ -261,6 +266,8 @@ def pps_phase_difference(sender: Board, receiver: Board) -> str:
 
 def measure(receiver: Board, sender: Board, case: CaseResult, report: TransceiverReport) -> str:
     module, sources = PROTOCOLS[case.protocol]
+    decoded_key = "received:k" if case.protocol == "FANET" else "receivedAircraftPositions:k"
+    encoded_key = "send:k" if case.protocol == "FANET" else "transmittedAircraftPositions:k"
     rx_radio, tx_radio = case.rx_radio, case.tx_radio
     rx_path = f"/api/{rx_radio}.json"
     tx_path = f"/api/{tx_radio}.json"
@@ -268,15 +275,15 @@ def measure(receiver: Board, sender: Board, case: CaseResult, report: Transceive
     initial_rx = receiver.api.get(rx_path)
     rx0 = initial_rx["receivedPackets:k"]
     tx0 = sender.api.get(tx_path)["transmittedPackets:k"]
-    decoded0 = receiver.api.get(protocol_path)["receivedAircraftPositions:k"]
-    encoded0 = sender.api.get(protocol_path)["transmittedAircraftPositions:k"]
+    decoded0 = receiver.api.get(protocol_path)[decoded_key]
+    encoded0 = sender.api.get(protocol_path)[encoded_key]
     address = f"{sender.aircraft['address']:06X}"
 
     def observe() -> str:
         case.received = receiver.api.get(rx_path)["receivedPackets:k"] - rx0
         case.sent = sender.api.get(tx_path)["transmittedPackets:k"] - tx0
-        case.decoded = receiver.api.get(protocol_path)["receivedAircraftPositions:k"] - decoded0
-        case.encoded = sender.api.get(protocol_path)["transmittedAircraftPositions:k"] - encoded0
+        case.decoded = receiver.api.get(protocol_path)[decoded_key] - decoded0
+        case.encoded = sender.api.get(protocol_path)[encoded_key] - encoded0
         tracker = receiver.api.get("/api/AircraftTracker.json").get("aircraft:aoa", [])
         peer_source = tracker_peer_source(tracker, address, sources)
         if peer_source is not None:
@@ -346,7 +353,7 @@ def restore(board: Board) -> None:
 
 
 def run_adsb_receive_test(test: AdsbReceiveTest, report: TransceiverReport) -> None:
-    board = read_board(test.board.url, [test.radio], capability="Ook1090")
+    board = read_board(test.board.url, [test.radio], required_capabilities=("Ook1090",))
     assert "ADSBDecoder" in board.modules, f"{board.url}: ADSBDecoder must be enabled"
     assert board.gatas_id != 0, f"{board.url}: invalid device identity"
     case = CaseResult("ADSB RX", "-", "-", board.url, test.radio)
@@ -418,7 +425,11 @@ def run_protocol_test(url1: str, url2: str, radios1: list[str] | None, radios2: 
                       protocols: list[str] | tuple[str, ...], directions: list[str] | tuple[str, ...],
                       report: TransceiverReport) -> None:
     assert urlparse(url1).hostname != urlparse(url2).hostname, "the two device URLs must identify different boards"
-    boards = [read_board(url1, radios1), read_board(url2, radios2)]
+    capabilities = ("Gfsk868", "Lora868") if "FANET" in protocols else ("Gfsk868",)
+    if "FANET" in protocols:
+        boards = [read_board(url1, radios1, capabilities), read_board(url2, radios2, capabilities)]
+    else:
+        boards = [read_board(url1, radios1), read_board(url2, radios2)]
     assert boards[0].gatas_id != boards[1].gatas_id, "the two URLs refer to the same GATAS device"
     assert boards[0].aircraft["address"] != boards[1].aircraft["address"], "boards need distinct aircraft addresses"
     for board in boards:
@@ -452,8 +463,14 @@ def run_protocol_test(url1: str, url2: str, radios1: list[str] | None, radios2: 
                 # Restart both radios for each protocol. Reusing the live tuner
                 # across HDR and fixed-length protocols can leave the LR2021
                 # rejecting OGN frames even though an OGN-only startup works.
-                configure(sender, case.tx_radio, case.protocol, True, enable_protocol=False)
-                configure(receiver, case.rx_radio, case.protocol, False)
+                required_modules = PROTOCOL_MODULES.get(case.protocol, ())
+                if required_modules:
+                    configure(sender, case.tx_radio, case.protocol, True, enable_protocol=False,
+                              required_modules=required_modules)
+                    configure(receiver, case.rx_radio, case.protocol, False, required_modules=required_modules)
+                else:
+                    configure(sender, case.tx_radio, case.protocol, True, enable_protocol=False)
+                    configure(receiver, case.rx_radio, case.protocol, False)
                 wait_for_static_fixes([sender, receiver])
                 protocols_tx = [{case.protocol: {"mode": "TX"}}]
                 sender.api.set_aircraft(sender.aircraft_id, {**sender.aircraft, "protocols": protocols_tx})

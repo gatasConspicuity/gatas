@@ -34,7 +34,7 @@ function(add_transceiver_test name source)
         ${driver}/src/lr20xx_workarounds.c)
     target_compile_features(${name} PRIVATE cxx_std_20)
     target_compile_definitions(${name} PRIVATE GATAS_DEBUG=1 GATAS_MAXIMUM_TCP_CLIENTS=4
-        GATAS_MAX_RADIOS=3 GATAS_MAX_SOURCE_PER_RADIO=3 GATAS_MODE_S=1)
+        GATAS_MAX_RADIOS=3 GATAS_MAX_SOURCE_PER_RADIO=3)
     target_include_directories(${name} PRIVATE "${test_dir}" "${test_dir}/.."
         "${test_dir}/../../mocks" "${test_dir}/../../core" "${test_dir}/../../utils" "${driver}/inc")
     target_compile_options(${name} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-include${test_dir}/platform.hpp>")
