@@ -136,8 +136,12 @@
 // Maximum time the system will start scanning. If a scan result was found, then scanning will stop  aswell.
 #define GATAS_WIFISERVICE_MAX_SCAN_TIME_MS 10000
 
-// Maximum number of bluetooth connections
+// RP2040 reserves RAM for two Bluetooth connection buffers.
+#if defined(PICO_RP2040)
+#define GATAS_MAX_BLUETOOTH_CONNECTIONS ( 2 )
+#else
 #define GATAS_MAX_BLUETOOTH_CONNECTIONS ( 3 )
+#endif
 
 // Signature for Flash configuration. When this signature changes, a compete new and fresh configuration will be loaded
 // Make sure this value is the same as in gatas_default_config.ini

@@ -19,7 +19,7 @@ from transceiver_report import CaseResult, TransceiverReport
 
 
 PROTOCOLS = {"FLARM": ("Flarm", ("Flarm",)), "ADSL": ("ADSL", ("ADSL", "ADSL Hdr")),
-             "OGN": ("Ogn1", ("OGN",)), "FANET": ("Fanet", ("FANET",))}
+             "OGN": ("Ogn1", ("OGN",)), "FANET": ("Fanet", ("Fanet",))}
 PROTOCOL_MODULES = {"FANET": ("Fanet",)}
 RADIO_NAME = re.compile(r"(?:Sx1262|Lr2021)_\d+")
 MIN_PACKETS = 3
