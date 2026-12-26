@@ -292,10 +292,11 @@ static bool load(const etl::string_view str, etl::imessage_bus &bus, Configurati
     }
 
 #if GATAS_DEBUG == 1
-    struct HeapLogger
-    {
-        ~HeapLogger() { printf("\nFree: %d\n\n", xPortGetFreeHeapSize()); }
-    } heapLogger;
+    // Print before construction because libc allocation failure can panic.
+    printf("[libc heap free %lu/%lu B, FreeRTOS heap free %zu B] ",
+           static_cast<unsigned long>(getFreeHeap()),
+           static_cast<unsigned long>(getTotalHeap()),
+           xPortGetFreeHeapSize());
 #endif
 
     printf("\nLoading %s ... ", str.cbegin());

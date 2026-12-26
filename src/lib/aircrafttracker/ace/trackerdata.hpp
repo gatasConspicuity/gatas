@@ -74,6 +74,12 @@ private:
     bool prefixEnabledFlag;
     bool showSquawkFlag;
 
+    const TrackerEntry *find(GATAS::AircraftAddress address) const
+    {
+        const auto it = trackedAircraft.find(address);
+        return it == trackedAircraft.end() ? nullptr : &it->second;
+    }
+
     static bool isExpired(const GATAS::AircraftPositionInfo &position, uint32_t currentTime)
     {
         return CoreUtils::usToReference(position.timestamp + MAX_POSITION_INTERPOLATIONS_USEC, currentTime) <= 0;
@@ -395,6 +401,7 @@ private:
             assignProtocolPrefix(position);
         }
         entry.position = position;
+
         pathPredictor.update(position);
     }
 

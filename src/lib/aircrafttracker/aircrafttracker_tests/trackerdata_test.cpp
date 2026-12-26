@@ -268,7 +268,7 @@ TEST_CASE("Expired tracks do not consume scheduled output slots even without pre
     time_us_Value = 0;
     TrackerData<32, 10, 1> tracker;
     tracker.pathPrediction(true);
-    // Ten expired tracks precede the live tracks in this map's iteration order.
+    // Insert ten expired tracks before the live tracks.
     for (uint32_t address = 0; address < 10; ++address)
     {
         GATAS::AircraftPositionInfo position;
@@ -307,7 +307,7 @@ TEST_CASE("ADS-L nearest selection skips expired tracks when more than ten are s
     CAPTURE(liveCount);
     time_us_Value = 0;
     TrackerData<32, 10, 6> tracker;
-    // Interleave close expired tracks with live tracks in the map's iteration order.
+    // Interleave close expired tracks with live tracks.
     for (uint32_t i = 0; i < 12; ++i)
     {
         GATAS::AircraftPositionInfo position;
@@ -438,6 +438,78 @@ TEST_CASE("Full storage still reclaims expired tracks on insertion", "[expiry]")
     tracker.adslUplinkTrigger(makeOwnship(), uplink);
     REQUIRE(uplink.size() == 1);
     REQUIRE(uplink[0].address == 100);
+}
+
+TEST_CASE("TrackerData reuses a free slot without moving other tracks", "[capacity]")
+{
+    time_us_Value = 0;
+    TrackerData<4, 2> tracker;
+    for (uint32_t address = 0; address < 3; ++address)
+    {
+        GATAS::AircraftPositionInfo position(address);
+        position.distanceFromOwn = 1000;
+        REQUIRE(tracker.insert(position));
+    }
+
+    const auto *freeSlot = tracker.find(1);
+    const auto *lastTrack = tracker.find(2);
+    GATAS::AircraftPositionInfo departing(1);
+    departing.distanceFromOwn = GATAS::ADAPTIVE_RADIUS_MAX + 1;
+    REQUIRE_FALSE(tracker.insert(departing));
+    REQUIRE(tracker.find(1) == nullptr);
+    REQUIRE(tracker.find(2) == lastTrack);
+
+    uint32_t addresses = 0;
+    tracker.forEachPosition([&](const auto &position) { addresses |= uint32_t{1} << position.address; });
+    REQUIRE(0b0101 == addresses);
+
+    GATAS::AircraftPositionInfo newcomer(3);
+    newcomer.distanceFromOwn = 1000;
+    REQUIRE(tracker.insert(newcomer));
+    REQUIRE(tracker.find(3) == freeSlot);
+    REQUIRE(tracker.find(2) == lastTrack);
+    REQUIRE(3 == tracker.size());
+}
+
+TEST_CASE("Full tracker removes the farthest tracks from scattered slots", "[capacity]")
+{
+    time_us_Value = 0;
+    TrackerData<32, 10, 6> tracker;
+    uint32_t expected = 0;
+    for (uint32_t slot = 0; slot < 32; ++slot)
+    {
+        const auto rank = (slot * 13) % 32;
+        GATAS::AircraftPositionInfo position(slot);
+        position.distanceFromOwn = 1000 + rank * 100;
+        REQUIRE(tracker.insert(position));
+        if (rank < 28)
+        {
+            expected |= uint32_t{1} << slot;
+        }
+    }
+
+    GATAS::AircraftPositionInfo newcomer(32);
+    newcomer.distanceFromOwn = 500;
+    REQUIRE(tracker.insert(newcomer));
+    REQUIRE(29 == tracker.size());
+    REQUIRE(3800 == tracker.radius());
+
+    uint32_t retained = 0;
+    bool foundNewcomer = false;
+    tracker.forEachPosition([&](const auto &position)
+    {
+        if (position.address == newcomer.address)
+        {
+            foundNewcomer = true;
+        }
+        else
+        {
+            REQUIRE(position.address < 32);
+            retained |= uint32_t{1} << position.address;
+        }
+    });
+    REQUIRE(expected == retained);
+    REQUIRE(foundNewcomer);
 }
 
 TEST_CASE("TrackerData ", "[single-file]")
@@ -1121,10 +1193,10 @@ TEST_CASE("Predicted output does not mutate stored original distance", "[single-
     REQUIRE(closest.size() == 1);
     REQUIRE(static_cast<float>(closest[0].distanceFromOwn) == Catch::Approx(100.0f).margin(2.0f));
 
-    auto it = trackedAircraft.trackedAircraft.find(72);
-    REQUIRE(it != trackedAircraft.trackedAircraft.end());
-    REQUIRE(it->second.position.timestamp == 0);
-    REQUIRE(it->second.position.distanceFromOwn == 0);
+    auto it = trackedAircraft.find(72);
+    REQUIRE(it != nullptr);
+    REQUIRE(it->position.timestamp == 0);
+    REQUIRE(it->position.distanceFromOwn == 0);
 }
 
 TEST_CASE("TrackerData rejects out-of-order position updates", "[single-file]")
@@ -1151,13 +1223,13 @@ TEST_CASE("TrackerData rejects out-of-order position updates", "[single-file]")
     older.distanceFromOwn = 2'000;
     REQUIRE_FALSE(trackedAircraft.insert(older));
 
-    auto stored = trackedAircraft.trackedAircraft.find(latest.address);
-    REQUIRE(stored != trackedAircraft.trackedAircraft.end());
-    REQUIRE(stored->second.position.timestamp == latest.timestamp);
-    REQUIRE(stored->second.position.lat == latest.lat);
-    REQUIRE(stored->second.position.lon == latest.lon);
-    REQUIRE(stored->second.position.distanceFromOwn == latest.distanceFromOwn);
-    REQUIRE(stored->second.sendTime == 2'000'000);
+    auto stored = trackedAircraft.find(latest.address);
+    REQUIRE(stored != nullptr);
+    REQUIRE(stored->position.timestamp == latest.timestamp);
+    REQUIRE(stored->position.lat == latest.lat);
+    REQUIRE(stored->position.lon == latest.lon);
+    REQUIRE(stored->position.distanceFromOwn == latest.distanceFromOwn);
+    REQUIRE(stored->sendTime == 2'000'000);
 }
 
 TEST_CASE("Radio priority is checked before out-of-range deletion", "[radio-priority]")
@@ -1188,7 +1260,7 @@ TEST_CASE("Radio priority is checked before out-of-range deletion", "[radio-prio
     auto callback = etl::delegate<void(const GATAS::AircraftPositionInfo &)>::create<TestHandler, &TestHandler::onNext>(handler);
     tracker.sendScheduled(callback, makeOwnship());
     REQUIRE(handler.callBacks == 1);
-    const auto deadline = tracker.trackedAircraft.find(radio.address)->second.sendTime;
+    const auto deadline = tracker.find(radio.address)->sendTime;
 
     time_us_Value = static_cast<uint64_t>(start) + age;
     const auto predictionBefore = tracker.pathPredictor.extrapolatedPos(static_cast<uint32_t>(time_us_Value), radio);
@@ -1205,14 +1277,14 @@ TEST_CASE("Radio priority is checked before out-of-range deletion", "[radio-prio
     REQUIRE(tracker.pathPredictor.contains(radio.address) == shouldRetain);
     if (shouldRetain)
     {
-        auto stored = tracker.trackedAircraft.find(radio.address);
-        REQUIRE(stored != tracker.trackedAircraft.end());
-        REQUIRE(stored->second.sendTime == deadline);
-        REQUIRE(stored->second.position.timestamp == radio.timestamp);
-        REQUIRE(stored->second.position.protocol == radio.protocol);
-        REQUIRE(stored->second.position.distanceFromOwn == radio.distanceFromOwn);
-        REQUIRE(stored->second.position.lat == radio.lat);
-        REQUIRE(stored->second.position.lon == radio.lon);
+        auto stored = tracker.find(radio.address);
+        REQUIRE(stored != nullptr);
+        REQUIRE(stored->sendTime == deadline);
+        REQUIRE(stored->position.timestamp == radio.timestamp);
+        REQUIRE(stored->position.protocol == radio.protocol);
+        REQUIRE(stored->position.distanceFromOwn == radio.distanceFromOwn);
+        REQUIRE(stored->position.lat == radio.lat);
+        REQUIRE(stored->position.lon == radio.lon);
         const auto predictionAfter = tracker.pathPredictor.extrapolatedPos(static_cast<uint32_t>(time_us_Value), radio);
         REQUIRE(predictionAfter.lat == predictionBefore.lat);
         REQUIRE(predictionAfter.lon == predictionBefore.lon);
@@ -1248,7 +1320,7 @@ TEST_CASE("Radio priority: fresh RADIO, MLAT incoming - should NOT update", "[si
 
     REQUIRE(trackedAircraft.insert(mlatPosition) == false);
     REQUIRE(trackedAircraft.size() == 1);
-    REQUIRE(trackedAircraft.trackedAircraft.find(radioPosition.address)->second.sendTime == 0);
+    REQUIRE(trackedAircraft.find(radioPosition.address)->sendTime == 0);
 
     // Verify radio data was NOT replaced
     class VerifyNotUpdatedHandler
