@@ -81,14 +81,7 @@
 #else
 /* Static idle and timer task storage now lives in .bss, so return the equivalent
  * space from the FreeRTOS heap to the libc heap used for module allocation. */
-// 64 OOM
-// 48 OOM
-// 44 OOM
-// 34 OOM on FreeRTOS task
-// 38 OOM on FreeRTOS task
-// 42 OOM on FreeRTOS task
-// 44 WORKS FANET DISABLED
-#define configTOTAL_HEAP_SIZE                   (44*1024)
+#define configTOTAL_HEAP_SIZE                   (128*1024)
 #endif
 #define configAPPLICATION_ALLOCATED_HEAP        0
 
