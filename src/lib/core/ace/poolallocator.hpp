@@ -289,7 +289,7 @@ private:
                 }
                 else
                 {
-                    void *newPtr = alloc(newSize);
+                    void *newPtr = alloc_impl<0>(newSize);
                     if (!newPtr)
                     {
                         GATAS_WARN("Realloc full");

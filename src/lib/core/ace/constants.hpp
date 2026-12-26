@@ -64,9 +64,9 @@ namespace GATAS
 
     using GlobalPoolConfiguration = MultiPoolAllocator<
         PoolSpec<32, RX_FRAME_QUEUE_SIZE + 1>, // Extra block for Manchester errors
-        PoolSpec<64, 4>,                      // Manchester frames
-        PoolSpec<0xD0 + 4, 4>,                // ADS-L frames
-        PoolSpec<LARGE_POOL_BLOCK_SIZE, 2>>;  // GatasConnect and tracker batches
+        PoolSpec<64, 6>,                      // Manchester frames
+        PoolSpec<0xD0 + 4, 6>,                // ADS-L frames
+        PoolSpec<LARGE_POOL_BLOCK_SIZE, 4>>;  // GatasConnect and tracker batches
 
     constexpr etl::format_spec ICAO_HEX_FORMAT = etl::format_spec{}.hex().width(6).upper_case(true);
     constexpr etl::format_spec RESET_FORMAT = etl::format_spec{};

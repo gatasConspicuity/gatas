@@ -277,9 +277,14 @@ static GATAS::ThreadSafeBus<BaseModule::MAX_MODULES> bus;
 static Config config(bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG);
 volatile static bool loadIndicator = false;
 
-static bool hasHardwareConfiguration(const etl::string_view moduleName, const Configuration &config)
+static bool moduleHardwareAvailable(const BaseModule::ModuleDefinition &module, const Configuration &config)
 {
-    const auto path = config.hardwarePath(moduleName);
+    if (!module.hwCheck)
+    {
+        return true;
+    }
+
+    const auto path = config.hardwarePath(module.name);
     return !path.empty() && config.hasSection(path);
 }
 
@@ -308,7 +313,7 @@ static bool load(const etl::string_view str, etl::imessage_bus &bus, Configurati
         return false;
     }
 
-    if (moduleTable[index].hwCheck && !hasHardwareConfiguration(str, config))
+    if (!moduleHardwareAvailable(moduleTable[index], config))
     {
         BaseModule::setModuleStatus(str, GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED);
         printf("not configured for this device, skipping ");
@@ -420,6 +425,12 @@ static void loadModules(void *arg)
     {
         for (const auto &name : {Sx1262::NAMES[i], Lr2021::NAMES[i]})
         {
+            const auto &module = moduleTable[BaseModule::moduleIndex(name)];
+            if (!moduleHardwareAvailable(module, config))
+            {
+                BaseModule::setModuleStatus(name, GATAS::PostConstruct::HARDWARE_NOT_CONFIGURED);
+                continue;
+            }
             if (!config.isModuleEnabled(name))
             {
                 continue;
