@@ -8,15 +8,56 @@
 
 #define MODE_S_ICAO_CACHE_TTL 60 // Time to live of cached addresses.
 
-static uint16_t maglut[129 * 129 * 2];
-static int maglut_initialized = 0;
+static constexpr int MAGLUT_SIDE = 129; // Absolute I and Q values range from 0 to 128.
+
+static constexpr uint16_t scaledMagnitude(int i, int q)
+{
+  if (i == 0 && q == 0)
+  {
+    return 0;
+  }
+
+  // Use 24 fractional bits in Newton's square-root calculation. Starting at
+  // i + q puts the estimate within a factor of sqrt(2) of the root.
+  constexpr uint64_t scale = uint64_t{1} << 24;
+  const uint64_t squared = (i * i + q * q) * scale * scale;
+  uint64_t root = (i + q) * scale;
+  for (int step = 0; step < 5; ++step)
+  {
+    root = (root + squared / root) / 2;
+  }
+
+  // Keep the original float square-root rounding before scaling by 360.
+  const float magnitude = (static_cast<float>(root) / scale) * 360.0f;
+  const auto whole = static_cast<uint16_t>(magnitude);
+  return whole + (magnitude - whole >= 0.5f);
+}
+
+static constexpr auto makeMagnitudeLookup()
+{
+  struct
+  {
+    uint16_t values[MAGLUT_SIDE][MAGLUT_SIDE];
+  } table{};
+  for (int i = 0; i < MAGLUT_SIDE; ++i)
+  {
+    for (int q = 0; q <= i; ++q)
+    {
+      const auto magnitude = scaledMagnitude(i, q);
+      table.values[i][q] = magnitude;
+      table.values[q][i] = magnitude;
+    }
+  }
+  return table;
+}
+
+// Keep the precomputed I/Q magnitudes in read-only flash on Pico.
+static constexpr auto maglut = makeMagnitudeLookup();
 
 // =============================== Initialization ===========================
 
 void mode_s_init(mode_s_t *self)
 {
-  int i, q;
-
   self->fix_errors = 1;
   self->check_crc = 1;
   self->aggressive = 0;
@@ -24,24 +65,6 @@ void mode_s_init(mode_s_t *self)
   // Allocate the ICAO address cache. We use two uint32_t for every entry
   // because it's a addr / timestamp pair for every entry
   memset(self->icao_cache, 0, sizeof(self->icao_cache));
-
-  // Populate the I/Q -> Magnitude lookup table. It is used because sqrt or
-  // round may be expensive and may vary a lot depending on the libc used.
-  //
-  // We scale to 0-255 range multiplying by 1.4 in order to ensure that every
-  // different I/Q pair will result in a different magnitude value, not losing
-  // any resolution.
-  if (!maglut_initialized)
-  {
-    for (i = 0; i <= 128; i++)
-    {
-      for (q = 0; q <= 128; q++)
-      {
-        maglut[i * 129 + q] = roundf(sqrtf(i * i + q * q) * 360);
-      }
-    }
-    maglut_initialized = 1;
-  }
 }
 
 // ===================== Mode S detection and decoding  =====================
@@ -581,8 +604,7 @@ void mode_s_compute_magnitude_vector(unsigned char *data, uint16_t *mag, uint32_
 {
   uint32_t j;
 
-  // Compute the magnitude vector. It's just SQRT(I^2 + Q^2), but we rescale
-  // to the 0-255 range to exploit the full resolution.
+  // Convert each centred I/Q pair to a scaled magnitude.
   for (j = 0; j < size; j += 2)
   {
     int i = data[j] - 127;
@@ -592,7 +614,7 @@ void mode_s_compute_magnitude_vector(unsigned char *data, uint16_t *mag, uint32_
       i = -i;
     if (q < 0)
       q = -q;
-    mag[j / 2] = maglut[i * 129 + q];
+    mag[j / 2] = maglut.values[i][q];
   }
 }
 
