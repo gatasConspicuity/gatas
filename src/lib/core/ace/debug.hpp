@@ -19,7 +19,7 @@
 #include "pico.h"
 #include "task.h"
 
-static constexpr const char *basename(const char *path)
+static constexpr const char *gatasSourceFilename(const char *path)
 {
     const char *last = path;
     for (const char *p = path; *p; ++p)
@@ -36,17 +36,17 @@ inline void gatasRegisterMutex(SemaphoreHandle_t mutex, const char *name)
 }
 
 #define GATAS_INFO(fmt, ...) \
-    printf("\033[01;32m(%s:%d) INFO: " fmt "\e[0m\n", basename(__FILE__), __LINE__, ##__VA_ARGS__)
+    printf("\033[01;32m(%s:%d) INFO: " fmt "\e[0m\n", gatasSourceFilename(__FILE__), __LINE__, ##__VA_ARGS__)
 
 #define GATAS_WARN(fmt, ...) \
-    printf("\033[01;33m(%s:%d) WARN: " fmt "\e[0m\n", basename(__FILE__), __LINE__, ##__VA_ARGS__)
+    printf("\033[01;33m(%s:%d) WARN: " fmt "\e[0m\n", gatasSourceFilename(__FILE__), __LINE__, ##__VA_ARGS__)
 
 #define GATAS_LOG_IF(mask, fmt, ...)                                  \
     do                                                                \
     {                                                                 \
         if (GATAS_LOG_ACTIVE_MODULES & (mask))                        \
             printf("\033[01;32m(%s:%d) INFO: " fmt "\e[0m\n",        \
-                   basename(__FILE__), __LINE__, ##__VA_ARGS__);      \
+                   gatasSourceFilename(__FILE__), __LINE__, ##__VA_ARGS__);      \
     } while (0)
 
 #define GATAS_ASSERT(cond, fmt, ...)                                  \
@@ -55,7 +55,7 @@ inline void gatasRegisterMutex(SemaphoreHandle_t mutex, const char *name)
         if (!(cond))                                                  \
         {                                                             \
             printf("\033[01;31m(%s:%d) ASSERT: " fmt "\e[0m\n",      \
-                   basename(__FILE__), __LINE__, ##__VA_ARGS__);      \
+                   gatasSourceFilename(__FILE__), __LINE__, ##__VA_ARGS__);      \
             vTaskDelay(TASK_DELAY_MS(10));                            \
             panic("Assertion");                                       \
         }                                                             \
@@ -66,7 +66,7 @@ inline void gatasRegisterMutex(SemaphoreHandle_t mutex, const char *name)
     {                                                                 \
         if (!(cond))                                                  \
             printf("\033[33m VERIFY: %s (%s:%d)\e[0m\n",              \
-                   msg, basename(__FILE__), __LINE__);                \
+                   msg, gatasSourceFilename(__FILE__), __LINE__);                \
     } while (0)
 
 #define GATAS_REGISTER_MUTEX(mutex, name) gatasRegisterMutex((mutex), (name))

@@ -46,7 +46,7 @@ struct Measure
           name_(name),
           alertTimeout_(alertTimeoutUs),
           id_(id),
-          file_(basename(file)),
+          file_(gatasSourceFilename(file)),
           line_(line)
     {
     }
