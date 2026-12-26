@@ -122,7 +122,6 @@ GATAS::PostConstruct GDLoverUDP::postConstruct()
 
 void GDLoverUDP::foreFlightListener(void *arg, udp_pcb *pcb, pbuf *p, const ip_addr_t *remoteAddr, u16_t port)
 {
-    (void)arg;
     (void)pcb;
     (void)port;
     if (!p)
@@ -143,10 +142,21 @@ void GDLoverUDP::foreFlightListener(void *arg, udp_pcb *pcb, pbuf *p, const ip_a
         }
     }
 
-    auto buffer = static_cast<char *>(p->payload);
-    buffer[p->len] = 0;
+    // Discovery JSON is small. Leave room for extra fields and for TinyJson to
+    // parse a mutable, terminated copy even when the UDP payload spans pbufs.
+    constexpr uint16_t maxDiscoverySize = 128;
+    const uint16_t length = p->tot_len;
+    if (length == 0 || length > maxDiscoverySize)
+    {
+        return;
+    }
+    char buffer[maxDiscoverySize + 1];
+    if (pbuf_copy_partial(p, buffer, length, 0) != length)
+    {
+        return;
+    }
+    buffer[length] = '\0';
     json_t pool[4];
-    // GATAS_INFO(buffer);
     json_t const *root = json_create(buffer, pool, 4);
     if (!root)
     {
