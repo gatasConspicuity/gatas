@@ -702,9 +702,11 @@ TEST_CASE("ADSB decoder separates other formats from DF17 CRC failures after cor
 
     send(0xad, 0); // DF21
     send(0x2d, 0, 7); // DF5
-    send(0xac, 0x20); // Cannot recover DF17 with only this bit flagged.
+    send(0xac, 0x20); // The flagged DF bit alone cannot restore a valid DF17.
+    REQUIRE(1 == decoder.modeS.manchesterErrors);
     send(0x8d, 0, 7); // Truncated DF17
-    REQUIRE(3 == decoder.statistics.nonDf17);
+    REQUIRE(1 == decoder.modeS.truncated);
+    REQUIRE(2 == decoder.statistics.nonDf17);
     REQUIRE(0 == decoder.statistics.crcErrors);
     REQUIRE(0 == decoder.adsbDataCollector.size());
 
@@ -716,7 +718,7 @@ TEST_CASE("ADSB decoder separates other formats from DF17 CRC failures after cor
     etl::string<512> status;
     etl::string_stream stream(status);
     decoder.getData(stream, "");
-    REQUIRE(status.find("\"nonDf17\":3") != status.npos);
+    REQUIRE(status.find("\"nonDf17\":2") != status.npos);
     REQUIRE(status.find("\"crcErrors\":1") != status.npos);
 }
 
