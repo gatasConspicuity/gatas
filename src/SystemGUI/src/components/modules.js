@@ -15,7 +15,7 @@ class GaTasModules extends El {
     });
 
     // Modules we want to hide because they where never tested, or don't provide any usefull information now
-    this.hide = ["Idle", "AceSpi_0", "AceSpi_1", "SerialADSB"];
+    this.hide = ["Idle", "Spi_0", "Spi_1", "SerialADSB"];
 
     // All modules that can be monitored (Sometime we should automate this by reading this from the Microcontroller)
     this.monitorable = [
@@ -131,8 +131,8 @@ class GaTasModules extends El {
       Dump1090Client: (html) => html`Receives ADS-B messages from Dump1090. Requires an ADSB Decoder to process messages.`,
       Bmp280: (html) => html`Reads atmospheric pressure using the Bmp280 hardware.`,
       Bmp580: (html) => html`Reads temperature-compensated atmospheric pressure from a BMP580 over I²C.`,
-      AceSpi_0: (html) => html`Core module for controlling SPI access between different modules.`,
-      AceSpi_1: (html) => html`Core module for controlling SPI access between different modules.`,
+      Spi_0: (html) => html`Core module for controlling SPI access between different modules.`,
+      Spi_1: (html) => html`Core module for controlling SPI access between different modules.`,
       Config: (html) => html`Core module for receiving and storing configurations.`,
       GpsDecoder: (html) => html`Core module for decoding GPS NMEA messages.`,
       UbloxM8N: (html) => html`Configures uBlox GPS devices`,

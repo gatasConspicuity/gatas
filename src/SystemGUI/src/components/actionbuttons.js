@@ -22,8 +22,17 @@ class ActionButtons extends El {
 
     async _eraseBr() {
         this.state.erasingBr = true;
+        this.state.configTransferStatus = "";
         try {
             await store.eraseBr();
+            this.state.configTransferStatus = "Configuration erased. Restarting device…";
+            // The reboot can close the connection before the restart response arrives.
+            const restart = await store.restart().catch(() => null);
+            if (!restart || restart.error) {
+                this.state.configTransferStatus = "Configuration erased. If the device does not reconnect, restart it manually.";
+            }
+        } catch (error) {
+            this.state.configTransferStatus = error.message;
         } finally {
             this.state.erasingBr = false;
             this.state.eraseBrDlg = false;
@@ -81,7 +90,7 @@ class ActionButtons extends El {
             <h4 id="erase-br-title">Erase BR?</h4>
           </header>
           <div class="app-modal__body">
-            <p>This erases the configuration from flash and RAM. Restart the device to load the default configuration.</p>
+            <p>This erases the configuration from flash and RAM and restarts the device to load the default configuration.</p>
           </div>
           <footer class="app-modal__actions">
             <button type="button" class="danger" onclick=${this._eraseBr} ${this.state.erasingBr ? "disabled" : ""}>Erase BR</button>

@@ -263,6 +263,7 @@ public:
     static constexpr uint32_t SPI_BUS_READY = 1 << 30;
     static constexpr uint8_t MAX_SPI_MODULES = 2;
     static constexpr etl::array<etl::string_view, MAX_SPI_MODULES> NAMES{"_SPI_0", "_SPI_1"};
+    static constexpr etl::array<etl::string_view, MAX_SPI_MODULES> CONFIG_NAMES{"Spi_0", "Spi_1"};
 
     SpiModule(etl::imessage_bus &bus, const etl::string_view name) : BaseModule(bus, name)
     {
@@ -400,13 +401,12 @@ public:
             return UINT8_MAX;
         }
         const auto name = strValueByPath("", path, "spiDevice");
-        if (name == "AceSpi_0")
+        for (uint8_t i = 0; i < SpiModule::MAX_SPI_MODULES; ++i)
         {
-            return 0;
-        }
-        if (name == "AceSpi_1")
-        {
-            return 1;
+            if (name == SpiModule::CONFIG_NAMES[i])
+            {
+                return i;
+            }
         }
         return UINT8_MAX;
     }

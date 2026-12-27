@@ -49,7 +49,7 @@ private:
     uint8_t lastBusFrequency;
     SemaphoreHandle_t mutex;
 public:
-    static constexpr etl::array<etl::string_view, SpiModule::MAX_SPI_MODULES> NAMES{"AceSpi_0", "AceSpi_1"};
+    static constexpr auto NAMES = SpiModule::CONFIG_NAMES;
 
     AceSpi(etl::imessage_bus &bus, const Configuration &config, uint8_t device)
         : SpiModule(bus, SpiModule::NAMES[device]),

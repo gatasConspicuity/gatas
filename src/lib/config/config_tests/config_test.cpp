@@ -419,7 +419,10 @@ protocols.4.OGN.mode=RX
         REQUIRE(18 == config.hardwarePin("UbloxM8N", "pps"));
         REQUIRE(26 == config.hardwarePin("Bmp580", "sda"));
         REQUIRE(UINT8_MAX == config.hardwareSpiDevice("Bmp280"));
-        REQUIRE(1 == config.hardwareValue(-1, "AceSpi_0", "spiNum"));
+        REQUIRE(1 == config.hardwareValue(-1, "Spi_0", "spiNum"));
+        REQUIRE(12 == config.hardwarePin("Spi_0", "clk"));
+        REQUIRE(22 == config.hardwarePin("Spi_1", "clk"));
+        REQUIRE(config.hasSection(config.hardwarePath("Spi_1")));
         REQUIRE(26 == config.hardwareValue(-1, "port5", "ledPin"));
         REQUIRE(UINT8_MAX == config.hardwarePin("NoPort", "sda"));
         REQUIRE(0 == config.hardwareSpiDevice("Lr2021_2"));

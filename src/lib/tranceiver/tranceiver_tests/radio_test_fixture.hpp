@@ -51,7 +51,7 @@ public:
     {
         if (key == "spiDevice" && name.starts_with("PICO_2RADIO/"))
         {
-            return GATAS::ConfigString("AceSpi_0");
+            return GATAS::ConfigString("Spi_0");
         }
         if (name == "hardware" && key == "type")
         {

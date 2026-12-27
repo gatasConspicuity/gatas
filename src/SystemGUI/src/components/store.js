@@ -8,6 +8,8 @@ const eraseBrPath = "/api/Config/EraseBr.json";
 let instance;
 
 export class GaTasStore {
+  #configurationDownload;
+
   availableHardware = [{ name: "-", hardware: "-" }, { name: "GATAS Custom", hardware: "PICO_2RADIO" }, { name: "GATAS Pulse", hardware: "WAVESHARE_LITE" }, { name: "GATAS Dual LR2021", hardware: "GATAS_DUAL_LR2021" }];
 
   constructor() {
@@ -80,7 +82,11 @@ export class GaTasStore {
   }
 
   downloadConfig() {
-    return this.fetch(configPath);
+    // Startup and the editor can request the same INI before its body has arrived.
+    this.#configurationDownload ??= this.fetch(configPath).finally(() => {
+      this.#configurationDownload = undefined;
+    });
+    return this.#configurationDownload;
   }
 
   async uploadConfig(text) {
@@ -163,9 +169,10 @@ export class GaTasStore {
       method: "POST",
       body: "{}",
     });
-    if (!data.error) {
-      this.state.configModified = false;
+    if (data.error) {
+      throw new Error("The device could not erase its configuration.");
     }
+    this.state.configModified = false;
   }
 
   restart() {
