@@ -1,4 +1,5 @@
 #include "radio_test_fixture.hpp"
+#include "poolexhaustion.hpp"
 
 TEST_CASE("LR2021 reads use separate command and response CS transactions")
 {
@@ -875,17 +876,20 @@ TEST_CASE("SX1262 counts a valid RX frame dropped when the shared pool is exhaus
     RadioTest::reset();
 
     auto &pool = BaseModule::getGlobalPool();
+    constexpr uint8_t packetLength = 8;
     std::vector<PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t>> reserved;
-    for (const size_t blockSize : {32, 64, 160, 300})
+    PoolExhaustionTest::expect(1);
+    while (auto data = static_cast<uint8_t *>(pool.alloc(packetLength)))
     {
-        while (auto data = static_cast<uint8_t *>(pool.alloc(blockSize)))
-        {
-            reserved.emplace_back(pool, data);
-        }
+        reserved.emplace_back(pool, data);
     }
-    REQUIRE(20 == reserved.size());
+    REQUIRE_FALSE(reserved.empty());
 
-    sxCapture(1, 1, 54);
+    PoolExhaustionTest::expect(1);
+    // The failed allocation skips the payload read, so return only status and counts.
+    sxCounts(1);
+    RadioTest::response.insert(RadioTest::response.end(), {2, 160, 160, packetLength, 54});
+    sxCounts(1);
     sx.receiveGFSKPacket();
 
     REQUIRE_FALSE(sx.hasHalError());

@@ -11,6 +11,10 @@
 #include <cstddef> // For max_alignas_t
 #include <cstring>
 
+#ifdef GATAS_TEST_POOL_EXHAUSTION
+#include "poolexhaustion.hpp"
+#endif
+
 template <typename Pool, typename T>
 class PoolOwnedPtr
 {
@@ -121,6 +125,9 @@ struct PoolWrapper
         // ETL can assert on exhaustion. The caller handles a missing block.
         if (pool.full())
         {
+#ifdef GATAS_TEST_POOL_EXHAUSTION
+            PoolExhaustionTest::observed.fetch_add(1, std::memory_order_relaxed);
+#endif
             return nullptr;
         }
         block_t *b = pool.allocate();

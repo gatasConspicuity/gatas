@@ -3,6 +3,7 @@
 
 #include "../ace/dump1090client.hpp"
 #include "mockconfig.h"
+#include "poolexhaustion.hpp"
 
 TEST_CASE("Dump1090 connects on Wi-Fi, retries TCP failure and clears partial lines on reconnect")
 {
@@ -96,12 +97,14 @@ TEST_CASE("Dump1090 Monitor counts frames dropped when the pool is full")
     Dump1090Client client{bus, config};
     auto &pool = BaseModule::getGlobalPool();
     std::vector<void *> blocks;
+    PoolExhaustionTest::expect(1);
     while (auto *block = pool.alloc(GATAS::MAX_MODE_S_MESSAGE_LENGTH))
     {
         blocks.push_back(block);
     }
     uint8_t valid[] = "*8D407A055817867D1CE5ECBE8FDD;";
     uint8_t malformed[] = "*8D407A055817867D1CE5ECBE8FDG;";
+    PoolExhaustionTest::expect(1);
     client.processNewSentence(valid);
     client.processNewSentence(malformed);
     for (auto *block : blocks)

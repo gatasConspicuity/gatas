@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "../ace/models.hpp"
 #include "../ace/poolallocator.hpp"
+#include "poolexhaustion.hpp"
 #include "semphr.h"
 
 
@@ -111,6 +112,7 @@ TEST_CASE("release returns memory to pool", "[poolalloc]")
 
     // PoolSpec<32, 2> -> now full
 
+    PoolExhaustionTest::expect(1);
     void* p3 = alloc.alloc(20);
 
     REQUIRE(p3 == nullptr); // pool exhausted
@@ -129,6 +131,7 @@ TEST_CASE("alloc returns nullptr when pool exhausted", "[poolalloc]")
     void *p1 = alloc.alloc(160);
     REQUIRE(alloc.owns_pool<2>(p1));
 
+    PoolExhaustionTest::expect(1);
     void *p2 = alloc.alloc(160);
     REQUIRE(p2 == nullptr); // only 1 block in this pool
 }

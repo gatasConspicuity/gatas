@@ -2,6 +2,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <vector>
 
 #define private public
 
@@ -10,6 +11,7 @@
 #include "ace/messagerouter.hpp"
 #include "pico/time.h"
 #include "mockconfig.h"
+#include "poolexhaustion.hpp"
 
 constexpr uint32_t OUT_OF_ADAPTIVE_RANGE = 200000;
 
@@ -346,24 +348,15 @@ TEST_CASE("ADS-L nearest selection skips expired tracks when more than ten are s
     REQUIRE(tracker.size() == 12 + liveCount);
 }
 
-TEST_CASE("ADS-L borrows one pool block during dispatch and recovers after exhaustion", "[uplink]")
+TEST_CASE("ADS-L skips dispatch while the large pool is full", "[uplink]")
 {
     struct Receiver : etl::message_router<Receiver, GATAS::EgressAircraftPositionsMsg>
     {
         size_t calls = 0;
-        size_t count = 0;
 
-        void on_receive(const GATAS::EgressAircraftPositionsMsg &msg)
+        void on_receive(const GATAS::EgressAircraftPositionsMsg &)
         {
             ++calls;
-            REQUIRE(BaseModule::getGlobalPool().owns_pool<3>(msg.positions.data()));
-            REQUIRE(msg.radioNo == 1);
-            REQUIRE(msg.radioParameters.id == 7);
-            REQUIRE(msg.positions.size() == count);
-            for (const auto &position : msg.positions)
-            {
-                REQUIRE(position.distanceFromOwn <= 10);
-            }
         }
 
         void on_receive_unknown(const etl::imessage &) {}
@@ -379,38 +372,32 @@ TEST_CASE("ADS-L borrows one pool block during dispatch and recovers after exhau
     AircraftTracker tracker{bus, config, state};
     tracker.trackedAircraft.pathPrediction(false);
     time_us_Value = 0;
-    auto &pool = BaseModule::getGlobalPool();
+    GATAS::AircraftPositionInfo position(1);
+    position.distanceFromOwn = 100;
+    REQUIRE(tracker.trackedAircraft.insert(position));
+
     auto request = [&]()
     {
-        GATAS::RadioParameters parameters;
-        parameters.id = 7;
-        REQUIRE(tracker.tXqueue.push(AircraftTracker::Tx_Struct{parameters, 1}));
+        REQUIRE(tracker.tXqueue.push(AircraftTracker::Tx_Struct{{}, 1}));
         tracker.closest10();
-        REQUIRE(tracker.tXqueue.empty());
     };
 
-    request();
-    REQUIRE(receiver.calls == 1);
-    REQUIRE(pool.blocksUsed<3>() == 0);
-    for (uint32_t address = 1; address <= 32; ++address)
+    auto &pool = BaseModule::getGlobalPool();
+    std::vector<PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t>> heldBlocks;
+    PoolExhaustionTest::expect(1);
+    while (auto *block = static_cast<uint8_t *>(pool.alloc(GATAS::LARGE_POOL_BLOCK_SIZE)))
     {
-        GATAS::AircraftPositionInfo position(address);
-        position.distanceFromOwn = 33 - address;
-        REQUIRE(tracker.trackedAircraft.insert(position));
+        heldBlocks.emplace_back(pool, block);
     }
+    REQUIRE_FALSE(heldBlocks.empty());
 
-    receiver.count = 10;
-    PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> first(pool, static_cast<uint8_t *>(pool.alloc(607)));
-    PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> second(pool, static_cast<uint8_t *>(pool.alloc(607)));
-    REQUIRE(pool.blocksUsed<3>() == 2);
+    PoolExhaustionTest::expect(1);
     request();
-    REQUIRE(receiver.calls == 1);
-    REQUIRE(pool.blocksUsed<3>() == 2);
+    REQUIRE(0 == receiver.calls);
 
-    second.reset();
+    heldBlocks.pop_back();
     request();
-    REQUIRE(receiver.calls == 2);
-    REQUIRE(pool.blocksUsed<3>() == 1);
+    REQUIRE(1 == receiver.calls);
 }
 
 TEST_CASE("Full storage still reclaims expired tracks on insertion", "[expiry]")

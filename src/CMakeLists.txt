@@ -35,6 +35,10 @@ add_subdirectory(lib/bmp580/bmp580_tests)
 
 add_subdirectory(../testing/integration integration)
 
+add_library(gatas_test_main OBJECT tests/poolexhaustion_main.cpp)
+target_compile_features(gatas_test_main PRIVATE cxx_std_17)
+target_link_libraries(gatas_test_main PRIVATE Catch2::Catch2)
+
 # Register every desktop test executable, including targets without a POST_BUILD
 # hook, and rerun them with CTest even when Ninja has nothing to rebuild.
 function(register_desktop_tests directory)
@@ -42,6 +46,9 @@ function(register_desktop_tests directory)
     foreach(target IN LISTS targets)
         get_target_property(type "${target}" TYPE)
         if(type STREQUAL "EXECUTABLE" AND (directory MATCHES "^${CMAKE_CURRENT_SOURCE_DIR}/lib/" OR directory MATCHES "/testing/integration(/|$)"))
+            # Supply a test main that verifies the pool counter for each Catch2 case.
+            target_sources("${target}" PRIVATE $<TARGET_OBJECTS:gatas_test_main>)
+            target_compile_definitions("${target}" PRIVATE GATAS_TEST_POOL_EXHAUSTION)
             add_test(NAME "${target}" COMMAND "$<TARGET_FILE:${target}>")
             set_tests_properties("${target}" PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:${target}>")
         endif()
