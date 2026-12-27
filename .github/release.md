@@ -25,7 +25,7 @@ This is the **RELEASE** version of GATAS, use at your own risk
 ## How to Copy the UF2 File to the Raspberry Pi Pico
 
 ### 1. Download the `GATAS_rp2040.uf2` or `GATAS_rp2350-arm-s.uf2` File
-- Obtain the correct firmware suitable for your PICO from [https://github.com/rvt/openace/releases](https://github.com/rvt/openace/releases)
+- Obtain the correct firmware suitable for your PICO from [https://github.com/gatasConspicuity/gatas/releases](https://github.com/gatasConspicuity/gatas/releases)
 - Make sure you know where the file is saved on your computer.
 
 ### 2. Connect Raspberry Pi Pico to Your Computer

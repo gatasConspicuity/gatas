@@ -213,7 +213,7 @@ jobs:
           release_url = os.environ["RELEASE_URL"]
           short_sha = os.environ["SHORT_SHA"]
 
-          message = f"**OpenAce {kind} published**: `{tag_name}` ({short_sha})\n{release_url}"
+          message = f"**GATAS {kind} published**: `{tag_name}` ({short_sha})\n{release_url}"
           print(json.dumps({"content": message}))
           PY
           )
