@@ -9,6 +9,8 @@ Version 4.0.0 requires manual reconfiguration when upgrading from JSON firmware.
 3. Check the board, radio settings, aircraft identity, protocol modes and TX permissions before use.
 4. Select **Flash** to save the settings permanently. Power-cycle the device and verify that the intended profile loads.
 
+For existing INI profiles and build overlays that use the Waveshare GNSS receiver, rename the GPS module to `Quectel76` in the enabled modules list, the software section (`[Quectel76]`) and each board section (for example `[WAVESHARE_LITE.Quectel76]`). Keep only one entry in the enabled modules list.
+
 The firmware stores UTF-8 INI text in retained RAM. Boot checks retained RAM first, then flash, then the compiled defaults. A warm restart can retain unsaved edits.
 
 The [factory INI](../src/pico/gatas_default_config.ini) was derived from the previous factory JSON. The build embeds a compact copy without comments, leaving room within the 4 KiB store for device settings. Use `src/pico/gatas_local_config.ini` for local build settings. Overlay values replace matching keys in the factory INI.

@@ -38,7 +38,7 @@
 #include "ace/inmemorystore.hpp"
 #include "ace/flashstore.hpp"
 #include "ace/ubloxm8n.hpp"
-#include "ace/L76B.hpp"
+#include "ace/Quectel76.hpp"
 #include "ace/StaticGPS.hpp"
 #include "ace/adsbdecoder.hpp"
 #include "ace/picortc.hpp"
@@ -111,7 +111,7 @@ static constexpr auto moduleTable = []
         {GDLoverUDP::NAME, false},
         {GpsDecoder::NAME, false},
         {UbloxM8N::NAME, true},
-        {L76B::NAME, true},
+        {Quectel76::NAME, true},
         {StaticGPS::NAME, false},
         {SerialADSB::NAME, true},
         {Dump1090Client::NAME, false},
@@ -191,8 +191,8 @@ BaseModule *loadModule(etl::string_view name, etl::imessage_bus &bus, Configurat
         return new Dump1090Client(bus, config);
     if (name == SerialADSB::NAME)
         return new SerialADSB(bus, config);
-    if (name == L76B::NAME)
-        return new L76B(bus, config);
+    if (name == Quectel76::NAME)
+        return new Quectel76(bus, config);
     if (name == UbloxM8N::NAME)
         return new UbloxM8N(bus, config);
     if (name == StaticGPS::NAME)
@@ -401,7 +401,7 @@ static void loadModules(void *arg)
 
     // GPS
     load(UbloxM8N::NAME, bus, config);
-    load(L76B::NAME, bus, config);
+    load(Quectel76::NAME, bus, config);
     load(StaticGPS::NAME, bus, config); // Must always be after any Hardware GPS
     // GPS
 

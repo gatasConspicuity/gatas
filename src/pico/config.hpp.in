@@ -145,7 +145,7 @@
 
 // Signature for Flash configuration. When this signature changes, a compete new and fresh configuration will be loaded
 // Make sure this value is the same as in gatas_default_config.ini
-#define GATAS_FLASH_SIGNATURE ( 250801 )
+#define GATAS_FLASH_SIGNATURE ( @GATAS_FLASH_SIGNATURE@ )
 
 // Hard coded so we have more control of the version number for each release
 #define GATAS_CONNECT_PORT ( 3000 )

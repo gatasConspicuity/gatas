@@ -1210,8 +1210,8 @@ class AbstractGnss extends ModuleConfig {
   }
 }
 
-class L76B extends AbstractGnss {
-  name = "L76B";
+class Quectel76 extends AbstractGnss {
+  name = "Quectel76";
 }
 
 class UbloxM8N extends AbstractGnss {
@@ -1304,6 +1304,6 @@ class StaticGPS extends ModuleConfig {
   }
 }
 
-customElements.define("l76b-config", L76B);
+customElements.define("quectel76-config", Quectel76);
 customElements.define("ubloxm8n-config", UbloxM8N);
 customElements.define("staticgps-config", StaticGPS);

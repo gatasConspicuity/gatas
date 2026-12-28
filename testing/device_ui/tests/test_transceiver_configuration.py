@@ -34,7 +34,7 @@ def test_configuration_sets_tx_for_selected_radio_and_preserves_its_other_settin
             return {"txEnabled:b": self.sections["Lr2021_0"]["txEnabled"], "schedulerOnly:b": False}
 
     api = Api()
-    board = SimpleNamespace(api=api, modules=["WifiClient", "L76B", "UbloxM8N", "Lr2021_0", "Lr2021_1"],
+    board = SimpleNamespace(api=api, modules=["WifiClient", "Quectel76", "UbloxM8N", "Lr2021_0", "Lr2021_1"],
                             aircraft_id="TEST", aircraft={"callSign": "TEST", "protocols": []})
     rebooted = []
     monkeypatch.setattr("tests.test_protocol_transceiver.reboot", lambda device: rebooted.append(device))

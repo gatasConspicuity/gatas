@@ -1,11 +1,11 @@
 #include <cstdio>
 
-#include "../L76B.hpp"
+#include "../Quectel76.hpp"
 
 // *INDENT-OFF*
 // clang-format off
 // https://files.waveshare.com/upload/5/56/Quectel_L76_Series_GNSS_Protocol_Specification_V3.3.pdf
-// Wavesgare seems to have the L76B 3333 platform
+// The Waveshare receiver reports the MT3333 platform.
 // This is important for PPS/NMEA sync THis is what I get: $PMTK705,AXN_5.1.6_3333_18060500,0001,Quectel-L76B,1.0*53  -> FOUND
 static auto BAUDRATE_115200 = CoreUtils::createNmeaChecksum("$PMTK251,115200");
 static auto WARMSTART = CoreUtils::createNmeaChecksum("$PMTK102");
@@ -27,14 +27,14 @@ static auto STATICNAVTHD= CoreUtils::createNmeaChecksum("$PMTK386,1"); // 3.6Km/
 
 
 // 255 – Sync 1PPS and NMEA Messages must be turned off because we run the GPS at a higher frequency
-// Note to other developers: It looks like that the L76B in SOftware PPS mode is accurate only once 
+// Quectel76 software PPS appears accurate only once
 // it has a proper 3D fix with more than 5 sats Where I see a delay of 240ish ms from PPS to RMC
 static auto PPSNMEA = CoreUtils::createNmeaChecksum("$PMTK255,1");
 
 // clang-format on
 // *INDENT-ON*
 
-void L76B::popGPSMessages(etl::string_view waitFor)
+void Quectel76::popGPSMessages(etl::string_view waitFor)
 {
     constexpr uint16_t LONG_WAIT = 1500;
     constexpr uint16_t SHORT_WAIT = 500;
@@ -64,9 +64,9 @@ void L76B::popGPSMessages(etl::string_view waitFor)
 }
 
 // Note on PPS:
-// L76B uses rising pulse to trigger PPS
+// Quectel76 uses rising pulse to trigger PPS
 // https://www.researchgate.net/figure/PPS-and-NMEA-timing-for-L76-M33_fig11_318528181
-bool L76B::configureGnss()
+bool Quectel76::configureGnss()
 {
     // Initialise the GPS hardware
     setStatus("Search");
@@ -102,7 +102,7 @@ bool L76B::configureGnss()
         return false;
     }
 
-    GATAS_INFO("Starting L76B configuration");
+    GATAS_INFO("Starting Quectel76 configuration");
 
     // Ensure queue is empty
     popGPSMessages();

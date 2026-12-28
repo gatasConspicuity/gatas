@@ -54,7 +54,7 @@ void StaticGPS::readConfiguration(const Configuration &config)
 GATAS::PostConstruct StaticGPS::postConstruct()
 {
 #if !MEASURE_NTP_OFFSET
-    if (BaseModule::moduleByName(*this, "L76B") != nullptr ||
+    if (BaseModule::moduleByName(*this, "Quectel76") != nullptr ||
         BaseModule::moduleByName(*this, "UbloxM8N") != nullptr)
     {
         setStatus("GNSS conflict");

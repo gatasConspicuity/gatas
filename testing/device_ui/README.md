@@ -65,7 +65,7 @@ live 1090 MHz traffic reaching the antenna; without it, the case fails with the
 observed packet and decoder counters.
 
 For each radio pairing, the test temporarily enables `StaticGPS` and disables
-the L76B and UbloxM8N hardware GNSS modules, isolates one radio on each board,
+the Quectel76 and UbloxM8N hardware GNSS modules, isolates one radio on each board,
 saves the temporary configuration and restarts the devices. Each protocol case
 restarts both boards so the receiver starts from a clean radio configuration.
 Before each case, it waits up to 120 seconds for the configured board(s) to

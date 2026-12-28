@@ -195,7 +195,7 @@ def configure(board: Board, radio: str, protocol: str, transmit: bool, *, enable
               required_modules: tuple[str, ...] = ()) -> None:
     # Module selection only takes effect after a restart. Keep all non-radio modules.
     # StaticGPS must be the only GNSS provider during the test.
-    modules = [name for name in board.modules if not RADIO_NAME.fullmatch(name) and name not in ("L76B", "UbloxM8N")]
+    modules = [name for name in board.modules if not RADIO_NAME.fullmatch(name) and name not in ("Quectel76", "UbloxM8N")]
     if "StaticGPS" not in modules:
         modules.append("StaticGPS")
     for required in required_modules:

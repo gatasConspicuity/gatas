@@ -427,7 +427,7 @@ protocols.4.OGN.mode=RX
         REQUIRE(UINT8_MAX == config.hardwarePin("NoPort", "sda"));
         REQUIRE(0 == config.hardwareSpiDevice("Lr2021_2"));
         REQUIRE(UINT8_MAX == config.hardwareSpiDevice("Lr2021_3"));
-        REQUIRE(19 == config.hardwarePin("L76B", "pps"));
+        REQUIRE(19 == config.hardwarePin("Quectel76", "pps"));
         REQUIRE(UINT8_MAX == config.hardwarePin("GpsDisabled", "pps"));
     }
 
@@ -506,15 +506,17 @@ category=Small
         REQUIRE(restarted.gaTasConfig().conspicuity.icaoAddress == 10994642);
     }
 
-    SECTION("Verified save survives loss of the retained RAM image")
+    SECTION("Verified save survives an invalid retained RAM image")
     {
         config.setValueBypath("/Bluetooth/localName", "SAVED-COLD");
         REQUIRE(config.setData("{}", "/api/Config/SaveBr.json"));
-        memset(vstore, 0, sizeof(vstore));
+        const char invalidRam[] = "[General]\nsignature=250801\ninvalid\n";
+        std::memcpy(vstore, invalidRam, sizeof(invalidRam));
         Config coldBoot(bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG);
         REQUIRE(coldBoot.postConstruct() == GATAS::PostConstruct::OK);
         REQUIRE(coldBoot.strValueByPath("", "Bluetooth", "localName") == "SAVED-COLD");
         REQUIRE(coldBoot.persistentMatchesVolatile());
+        REQUIRE_FALSE(coldBoot.isDirty());
     }
 
     SECTION("Erase stored configuration")
@@ -633,11 +635,15 @@ TEST_CASE("Config GATAS::PostConstruct", "[single-file]")
 
     SECTION("Default if stores are wrong")
     {
+        std::memset(vstore, 0xFF, sizeof(vstore));
         get_rand_64_SET(1234);
         Config testCfg{bus, volatileStore, permanentStore, binaryStore, DEFAULT_GATAS_CONFIG};
         REQUIRE(testCfg.postConstruct() == GATAS::PostConstruct::OK);
         REQUIRE(250801 == testCfg.valueByPath(1, "signature", ""));
         REQUIRE(testCfg.strValueByPath("missing", "config", "aircraftId") == "missing");
+        REQUIRE(volatileStore.writtenSize() == sizeof(DEFAULT_GATAS_CONFIG));
+        REQUIRE(std::memcmp(vstore, DEFAULT_GATAS_CONFIG, sizeof(DEFAULT_GATAS_CONFIG)) == 0);
+        REQUIRE_FALSE(testCfg.isDirty());
         REQUIRE(std::memcmp(pstore, WRONG, sizeof(WRONG)) == 0);
         REQUIRE(testCfg.internalStore()->magic == GATAS::BinaryStore::MAGIC);
         REQUIRE(testCfg.internalStore()->gatasId == 1234);

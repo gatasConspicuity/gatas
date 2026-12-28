@@ -9,6 +9,12 @@ RECORD_FIELDS = {"clients", "ips", "protocols"}
 LIST_FIELDS = {"modules", "defaultPorts", "capabilities"} | RECORD_FIELDS
 
 
+def valid_name(name):
+    return 0 < len(name.encode("utf-8")) <= 127 and all(
+        char > " " and char not in "[]=/\\" for char in name
+    )
+
+
 def read_ini(path):
     sections = {}
     fields = None
@@ -16,9 +22,11 @@ def read_ini(path):
         line = line.strip(" \t\r")
         if not line or line.startswith(("#", ";")):
             continue
+        if any(char < " " and char != "\t" for char in line):
+            raise ValueError(f"{path}:{number}: invalid control character")
         if line.startswith("[") and line.endswith("]"):
             section = line[1:-1]
-            if section and section not in sections:
+            if valid_name(section) and section not in sections:
                 fields = sections.setdefault(section, {})
                 continue
         elif fields is not None and "=" in line:
@@ -28,7 +36,7 @@ def read_ini(path):
                     raise ValueError(f"{path}:{number}: expected a bracketed list for {key}")
                 if key in RECORD_FIELDS and value[1:-1].strip(" \t"):
                     raise ValueError(f"{path}:{number}: use indexed records for {key}")
-            if key and key not in fields:
+            if valid_name(key) and key not in fields:
                 fields[key] = value
                 continue
         raise ValueError(f"{path}:{number}: invalid or duplicate INI entry")
@@ -40,6 +48,7 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--overlay", type=Path)
+    parser.add_argument("--signature", required=True)
     args = parser.parse_args()
     sections = read_ini(args.input)
     if args.overlay:
@@ -55,6 +64,9 @@ def main():
                     target.pop(name, None)
             target.update(fields)
 
+    if sections.get("General", {}).get("signature") != args.signature:
+        parser.error(f"Embedded INI must contain [General] signature={args.signature}")
+
     lines = []
     for section, fields in sections.items():
         lines.append(f"[{section}]\n")
@@ -62,12 +74,12 @@ def main():
     data = "".join(lines).encode("utf-8") + b"\0"
     header = [
         "#pragma once\n#include <stdint.h>\n\n",
-        f"static constexpr uint16_t DEFAULT_GATAS_CONFIG_SIZE = {len(data)};\n",
         "static constexpr uint8_t DEFAULT_GATAS_CONFIG[] = {\n",
     ]
     for offset in range(0, len(data), 20):
         header.append("    " + ",".join(f"0x{byte:02X}" for byte in data[offset:offset + 20]) + ",\n")
     header.append("};\n")
+    header.append("static constexpr auto DEFAULT_GATAS_CONFIG_SIZE = sizeof(DEFAULT_GATAS_CONFIG);\n")
     args.output.write_text("".join(header), encoding="utf-8")
 
 

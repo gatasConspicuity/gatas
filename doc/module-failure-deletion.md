@@ -38,7 +38,7 @@ clearing the failure result. No bootstrap changes were needed in this review.
 | AircraftTracker | Timer allocation can fail after mutex allocation/registration; default destructor does not release it. |
 | GDLoverUDP | A later allocation can fail after allocating PCBs and registering a receive callback with this; default destructor releases neither. |
 | Bluetooth | Constructor publishes this in the static instance pointer; default destructor does not clear it. |
-| AbstractGnss, L76B, UbloxM8N | PioSerial can publish itself in interruptHandlers and claim PIO resources before failure; default destructor does not undo either. |
+| AbstractGnss, Quectel76, UbloxM8N | PioSerial can publish itself in interruptHandlers and claim PIO resources before failure; default destructor does not undo either. |
 | SerialADSB | PioSerial has the same cleanup gap; postConstruct currently ignores its failure and returns OK. |
 | Idle | postConstruct installs a repeating timer referring to this without destructor cancellation. Currently always returns OK. |
 | Webserver | postConstruct publishes this in a global pointer without destructor cleanup. Currently always returns OK. |

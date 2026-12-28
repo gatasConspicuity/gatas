@@ -74,7 +74,7 @@ GATAS::PostConstruct Config::postConstruct()
     const auto retained = storeText(volatileStore);
     const auto stored = storeText(permanentStore);
     const auto defaults = string_view(reinterpret_cast<const char *>(defaultConfig));
-    const bool flashValid = validConfig(stored);
+    const bool flashValid = stored.size() < volatileStore.capacity() && validConfig(stored);
     statistics.persistentStoreSize = flashValid ? stored.size() + 1 : 0;
     if (validConfig(retained))
     {
@@ -85,15 +85,9 @@ GATAS::PostConstruct Config::postConstruct()
     else
     {
         const auto source = flashValid ? stored : defaults;
-        if (!flashValid && !validConfig(source))
-        {
-            return GATAS::PostConstruct::CONFIG_ERROR;
-        }
-        volatileStore.rewind();
-        if (volatileStore.write(reinterpret_cast<const uint8_t *>(source.data()), source.size() + 1) != source.size() + 1)
-        {
-            return GATAS::PostConstruct::CONFIG_ERROR;
-        }
+        // The build validates the embedded defaults and checks that they fit in RAM.
+        std::memcpy(volatileStore.mutableData(), source.data(), source.size() + 1);
+        volatileStore.setWrittenSize(source.size() + 1);
         statistics.location = flashValid ? PERSISTENT : DEFAULT;
         dirty = false;
     }
