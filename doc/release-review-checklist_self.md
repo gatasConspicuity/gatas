@@ -13,12 +13,29 @@ This document is the active work plan for resolving the LR2021 review findings. 
 ## Completed decisions
 
 - **M01 · Timer service stack headroom — accepted.** The timer stack changed from 1,024 to 128 words, freeing 3,584 bytes of static storage. The user had accepted this slight increase on 15 December. A later RP2040 Debug/Pico Probe measurement showed a 59-word high-water mark (236 bytes minimum free) out of 128 under the current profile. This is minimum free since task start, not current free space. RP2350 and combined-load stress were not measured; those extra measurements are outside the accepted closure for M01. Configure with `-DGENERATE_RUN_TIME_STATS=ON` for future checks.
-- **M02 · Bound configuration-read memory — complete.** INI configuration responses use one 4,201-byte static buffer; overlapping reads receive HTTP 429 with `Retry-After: 1`. The RP2040 Pico W Debug firmware built and was verified after flashing. `testing/device_ui/tests/test_config_read_slowdown.py` passed on `192.168.178.227` with 32 bursts of four simultaneous full-config reads, confirming intact 200 responses, valid slowdown replies, and recovery on the next read. A 16-client burst reset connections, above the tested concurrency. JSON responses remain unchanged.
 - **M03 · Account for packet loss before the RX queue — complete.** SX1262 now records valid RX frames lost when receive-frame pool allocation fails. Desktop coverage verifies SX1262 allocation-failure accounting, RX queue-full accounting, and delivery of all nine complete LR2021 FIFO captures with the restored DF17 prefix. The focused transceiver suite passes (54 cases, 495 assertions), and the RP2040 firmware build passes. The available-device snapshot showed no queue drops during normal operation but did not include combined radio and BLE/UDP stress; that hardware run remains unverified.
 - **V03 · TC20–22 altitude interpretation — complete against dump1090/readsb behavior.** FlightAware dump1090 and readsb decode the 12-bit AC altitude with the Q-bit/Gillham rule, returning feet for airborne positions; rs1090 likewise decodes the ALT field as AC12 and marks TC20–22 as GNSS source. GATAS follows the same interpretation and converts the returned feet to metres. CRC-valid unit and integration fixtures cover TC20, TC21 and TC22. The pyModeS implementation differs by treating TC20–22 ALT as a raw metre count; the Riddle's example output is not evidence for that path because its sample frame is TC11. No TC20–22 frame was seen in a 60-second capture from the local PiAware feed. The implementation is accepted based on the dump1090/readsb decoder behavior selected by the user; no real TC20–22 capture was available.
 - **V01 · Shipping profiles on RP2040 and RP2350 — accepted by user.** The user reports both boards and the shipping combinations have been tested many times. No repeat run was made during this review. The previous RP2040 captures and current Release artifacts remain supporting context, not a new matched traffic comparison. P01 reception and C09 watchdog fault injection are accepted with this item and were not separately repeated.
 
 ## Active work
+
+### M02 · Bound configuration-read memory
+
+Dynamic API reads and POST uploads share two 1 KiB blocks and one 4 KiB
+block. Full configuration reads use the large block. Smaller API reads start
+with 1 KiB and retry with 4 KiB if the output exceeds the small block.
+Reads return HTTP 503 when a suitable response cannot be buffered. TCP copies
+pooled response data before httpd releases the file. Three POST contexts track
+bodies by connection and release their blocks after completion or disconnect.
+DELETE requests count their body bytes without allocating a body buffer.
+
+The Pico W Debug firmware build passed. A host callback check with mocked
+lwIP and the real allocator covered overlapping reads and writes, pool
+exhaustion, response size limits, and buffer reuse after interrupted uploads.
+On-device verification remains open. Run the
+[concurrent-read device test](../testing/device_ui/tests/test_config_concurrent_reads.py)
+against the updated firmware to check one full read and two parallel section
+reads for byte-for-byte correctness.
 
 ### V02 · Deployed end-to-end paths
 

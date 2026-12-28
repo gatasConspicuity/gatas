@@ -1,7 +1,7 @@
 #include "radio_test_fixture.hpp"
 #include "../../../src/lib/radiotuner/ace/countryregulations_v2.hpp"
 
-TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
+TEST_CASE("LR2021 configures the 1090 MHz OOK detector for the Mode S preamble")
 {
     Fixture f;
     const auto &slot = CountryRegulations::ADSB_RX_TIMESLOT;
@@ -13,7 +13,7 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
     REQUIRE(command(0x0281) == std::vector<uint8_t>{2, 0x81, 0, 0x1e, 0x84, 0x80, 0, 0, 0});
     REQUIRE(command(0x0282) == std::vector<uint8_t>{2, 0x82, 0, 16, 0, 0, 28, 0});
     REQUIRE(command(0x0284) == std::vector<uint8_t>{2, 0x84, 0, 0, 0, 0, 0x80});
-    REQUIRE(command(0x0288) == std::vector<uint8_t>{2, 0x88, 0xa9, 0x02, 15, 0, 0x20});
+    REQUIRE(command(0x0288) == std::vector<uint8_t>{2, 0x88, 0x02, 0x85, 15, 0, 0});
     REQUIRE(std::vector<uint8_t>{2, 0x1a, 13} == command(0x021a));
     for (const auto &write : RadioTest::writes)
     {
@@ -35,6 +35,18 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for receive only")
         f.radio.configure(profile, false, 0);
         const uint8_t expected = gain == 14 ? 13 : gain;
         REQUIRE(std::vector<uint8_t>{2, 0x1a, expected} == command(0x021a));
+        RadioTest::writes.clear();
+    }
+    for (const int modeS : {0, 1})
+    {
+        f.config.values["Lr2021_0/modeS"] = modeS;
+        f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, Lr2021::NAMES[0]});
+        REQUIRE(RadioTest::writes.empty());
+        f.radio.configure(profile, false, 0);
+        const auto expected = modeS
+                                  ? std::vector<uint8_t>{2, 0x88, 0x02, 0x85, 15, 0, 0}
+                                  : std::vector<uint8_t>{2, 0x88, 0xa9, 0x02, 15, 0, 0x20};
+        REQUIRE(expected == command(0x0288));
         RadioTest::writes.clear();
     }
     f.radio.configure(profile, true, 14);

@@ -823,6 +823,16 @@ customElements.define("dump1090client-config", Dump1090ClientConfig);
 class TransceiverConfig extends ModuleConfig {
   created() {
     this._initForm(store.getModuleData(this.name));
+    if (this.name.startsWith("Lr2021")) {
+      store.getSection("hardware").then(async ({ type }) => {
+        if (!type) return;
+        const { capabilities } = await store.getSection(`${type}.${this.name}`);
+        this.radioCapabilities = capabilities;
+        this.$update();
+      }).catch(() => {
+        // Keep ADS-B controls hidden when the radio capability is unavailable.
+      });
+    }
   }
 
   mounted() {
@@ -859,6 +869,7 @@ class TransceiverConfig extends ModuleConfig {
   _setFormData(data) {
     if (this.$refs.ookGain) {
       const gain = data.ookGain ?? 13;
+      this.$refs.modeS.checked = Boolean(data.modeS ?? true);
       this.$refs.fixedGain.checked = gain !== 0;
       this.$refs.ookGain.disabled = gain === 0;
       this.$refs.ookGain.value = Number.isInteger(gain) && gain >= 1 && gain <= 13 ? gain : 13;
@@ -869,7 +880,10 @@ class TransceiverConfig extends ModuleConfig {
 
   _getFormData() {
     return {
-      ...(this.$refs.ookGain && { ookGain: this.$refs.fixedGain.checked ? this.$refs.ookGain.valueAsNumber : 0 }),
+      ...(this.$refs.adsbControls && !this.$refs.adsbControls.hidden && {
+        ookGain: this.$refs.fixedGain.checked ? this.$refs.ookGain.valueAsNumber : 0,
+        modeS: this.$refs.modeS.checked,
+      }),
       offset: this.$refs.offset.value,
       txEnabled: this.$refs.txEnabled.checked,
     };
@@ -902,7 +916,14 @@ class TransceiverConfig extends ModuleConfig {
             <br />
             <input type="checkbox" id="txEnabled" ref="txEnabled" placeholder="1" />
           </label>
-          ${this.name.startsWith("Lr2021") ? html`
+        </div>
+        ${this.name.startsWith("Lr2021") ? html`
+          <fieldset class="app-grid app-grid--2" ref="adsbControls"
+            ${this.radioCapabilities?.includes("Ook1090") ? "" : "hidden"}>
+            <label>
+              <input type="checkbox" ref="modeS" checked />
+              Receive additional Mode S replies
+            </label>
             <label>
               <input type="checkbox" ref="fixedGain" checked
                 onchange=${() => { this.$refs.ookGain.disabled = !this.$refs.fixedGain.checked; }} />
@@ -912,8 +933,8 @@ class TransceiverConfig extends ModuleConfig {
               ADS-B gain step (1–13)
               <input type="number" ref="ookGain" min="1" max="13" step="1" required value="13" />
             </label>
-          ` : ""}
-        </div>
+          </fieldset>
+        ` : ""}
         <br />
 
         ${this.buttonArray(html)}

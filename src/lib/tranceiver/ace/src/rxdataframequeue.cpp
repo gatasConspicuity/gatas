@@ -97,7 +97,7 @@ void RxDataFrameQueue::radioQueueTask(void *arg)
                     }
                 }
 
-                if (rxFrame.config->ookDf17Detector)
+                if (rxFrame.restoreDf17Prefix)
                 {
                     // The LR2021 detector consumed the known DF bits 1000. Restore them and
                     // shift the captured remainder back to a byte-aligned 112-bit Mode S frame.

@@ -23,6 +23,8 @@ class Lr2021 : public AbstractTransceiver
     const uint8_t ookBoost;
     uint8_t ookGain;
     uint8_t appliedOokGain = 0;
+    bool modeS;
+    bool appliedDf17Detector = false;
     static uint8_t readOokGain(const Configuration &config, etl::string_view name);
     bool selectAntenna(bool use1090Antenna);
     bool discardPacket = false;
@@ -86,7 +88,8 @@ public:
           antDio(boardByte(config.hardwareValueMinMax(-1, -1, 11, NAMES[number], "antDio"))),
           ant868Level(boardByte(config.hardwareValueMinMax(-1, -1, 1, NAMES[number], "ant868Level"))),
           ookBoost(boardByte(config.hardwareValueMinMax(0, 0, 7, NAMES[number], "ookBoost"))),
-          ookGain(readOokGain(config, NAMES[number]))
+          ookGain(readOokGain(config, NAMES[number])),
+          modeS(config.valueByPath(true, NAMES[number], "modeS") != 0)
     {
     }
 

@@ -501,7 +501,6 @@ namespace GATAS
 
         uint8_t rxLengthMultiple; // Required alignment of the received payload in bytes
         uint16_t ookPreamble;     // 16 raw chips for the OOK preamble detector
-        bool ookDf17Detector = false; // Detector consumes the preamble tail and first four DF17 bits
 
         constexpr uint16_t encodedPacketLength() const
         {
@@ -589,6 +588,7 @@ namespace GATAS
         PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> frame;
         size_t length; // Length of the data frame in bytes
         int8_t rssidBm;
+        bool restoreDf17Prefix = false; // The OOK detector consumed the first four DF bits.
     };
 
     /**

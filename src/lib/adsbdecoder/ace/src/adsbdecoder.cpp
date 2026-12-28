@@ -496,6 +496,8 @@ void ADSBDecoder::getData(etl::string_stream &stream, const etl::string_view pat
     stream << ",\"totalMsgIgnored:k\":" << statistics.totalMsgIgnored;
     stream << ",\"msgMissed:k\":" << statistics.msgMissed;
     stream << ",\"filterRadius:mi\":" << filterRadius;
+    stream << ",\"modeS\":";
+    modeSData(stream);
     stream << "}";
 }
 

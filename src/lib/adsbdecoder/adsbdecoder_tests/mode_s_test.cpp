@@ -90,6 +90,10 @@ TEST_CASE("Mode S classifies the nominal payload and keeps parity overlays out o
     etl::string<1024> json;
     etl::string_stream stream(json);
     decoder.getData(stream, "/api/ADSBDecoder/modes.json");
+    const auto modeSField = monitor.find(",\"modeS\":{");
+    REQUIRE(modeSField != monitor.npos);
+    REQUIRE(monitor.find(json.c_str(), modeSField) == modeSField + sizeof(",\"modeS\":") - 1);
+    REQUIRE(monitor.back() == '}');
     REQUIRE(json.find("5da82aa0f1c9e7") != json.npos);
     REQUIRE(json.find("8da82aa0ea3ab8674b5c08bb9580") != json.npos);
 

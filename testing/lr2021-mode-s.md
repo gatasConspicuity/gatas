@@ -64,7 +64,9 @@ It is unsuitable for MLAT.
 ## Reported pressure settings
 
 B exposes two age-labelled readings and a separate Local QNH estimate in
-ADSBDecoder Monitor. The modes.json endpoint counts reports. These settings never feed ownship pressure altitude.
+ADSBDecoder Monitor. The `modeS` object in `/api/ADSBDecoder.json` counts
+reports and is also available at `/api/ADSBDecoder/modes.json`. These settings
+never feed ownship pressure altitude.
 
 - **ADSB setting** is the latest CRC-accepted DF17 type 29 subtype 1
   report. ME bits 21–29 encode 800 + (raw − 1) × 0.8 hPa, with zero

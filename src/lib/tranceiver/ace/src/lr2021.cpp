@@ -164,12 +164,14 @@ void Lr2021::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
     const auto previousOffset = offsetHz;
     const auto previousGain = ookGain;
+    const bool previousModeS = modeS;
     AbstractTransceiver::on_receive(msg);
     if (msg.appliesTo(moduleName))
     {
         ookGain = readOokGain(msg.config, moduleName);
+        modeS = msg.config.valueByPath(true, moduleName, "modeS") != 0;
         // Continuous ADS-B RX may have no further slot changes.
-        if (taskHandle && !schedulerOnly && (previousGain != ookGain || previousOffset != offsetHz))
+        if (taskHandle && !schedulerOnly && (previousGain != ookGain || previousOffset != offsetHz || previousModeS != modeS))
         {
             xTaskNotify(taskHandle, TaskState::RX_CONFIG_PENDING, eSetBits);
         }
@@ -190,7 +192,8 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         return;
     }
     const uint8_t gain = ookGain;
-    if (ook && gain == appliedOokGain && currentConfiguredModulation == GATAS::Modulation::OOK &&
+    const bool df17Detector = ook && parameters.config->protocol() == GATAS::ConspicuityProtocol::ADSB && !modeS;
+    if (ook && gain == appliedOokGain && df17Detector == appliedDf17Detector && currentConfiguredModulation == GATAS::Modulation::OOK &&
         calibratedFrequency == frequency && parameters.config == lastRadioParameters.config &&
         parameters.frequency == lastRadioParameters.frequency)
     {
@@ -353,7 +356,7 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
             }
             previousOokTiming = static_cast<uint8_t>(timing);
         }
-        // Keep raw OOK chips. RxDataFrameQueue restores no sync bits and performs Manchester decode.
+        // Keep raw OOK chips for software Manchester decoding.
         const auto &config = *parameters.config;
         lr20xx_radio_fsk_common_bw_t bandwidth{};
         if (!check(lr20xx_radio_fsk_get_rx_bandwidth(parameters.frequency->channelBandwidth, &bandwidth)))
@@ -366,11 +369,12 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         const lr20xx_radio_ook_pkt_params_t packet{
             16, LR20XX_RADIO_OOK_ADDRESS_FILTERING_DISABLED, LR20XX_RADIO_OOK_HEADER_IMPLICIT,
             static_cast<uint8_t>(config.encodedPacketLength()), LR20XX_RADIO_OOK_CRC_OFF, LR20XX_RADIO_OOK_ENCODING_OFF};
-        // The DF17 detector consumes the final eight preamble chips and four DF bits. The normal
-        // Mode S detector consumes only the preamble. In either case, payload encoding is disabled.
-        const uint16_t detectorPattern = config.ookDf17Detector ? 0xA902 : config.ookPreamble;
+        // The DF17 detector consumes the final eight preamble chips and four DF bits. For
+        // preamble-only reception, use the original detector flags. The sync word is empty
+        // in the scheduled Mode S profile, and hardware payload encoding is off.
+        const uint16_t detectorPattern = df17Detector ? 0xA902 : config.ookPreamble;
         const lr20xx_radio_ook_rx_detector_t detector{
-            detectorPattern, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, false};
+            detectorPattern, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, !df17Detector};
         if (!check(lr20xx_radio_common_set_pkt_type(this, LR20XX_RADIO_COMMON_PKT_TYPE_OOK)) ||
             !check(lr20xx_radio_ook_set_modulation_params(this, &modulation)) ||
             !check(lr20xx_radio_ook_set_packet_params(this, &packet)) ||
@@ -402,6 +406,7 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
     currentConfiguredPcId = parameters.config->pcId;
     currentConfiguredModulation = parameters.frequency->mode;
     lastRadioParameters = parameters;
+    appliedDf17Detector = df17Detector;
 }
 
 void Lr2021::configureIrq(uint32_t mask)
@@ -619,7 +624,8 @@ void Lr2021::receivePacket(uint16_t length, int16_t rssi, etl::optional<uint16_t
                                .config = lastRadioParameters.config,
                                .frame = {getGlobalPool(), data},
                                .length = length,
-                               .rssidBm = static_cast<int8_t>(etl::max<int16_t>(-128, etl::min<int16_t>(127, rssi)))};
+                               .rssidBm = static_cast<int8_t>(etl::max<int16_t>(-128, etl::min<int16_t>(127, rssi))),
+                               .restoreDf17Prefix = appliedDf17Detector};
         if (!check(lr20xx_radio_fifo_read_rx(this, data, length)))
         {
             return;

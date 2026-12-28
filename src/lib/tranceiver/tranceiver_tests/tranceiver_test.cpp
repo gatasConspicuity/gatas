@@ -25,14 +25,15 @@ TEST_CASE("LR2021 reads use separate command and response CS transactions")
     REQUIRE(RadioTest::reads == std::vector<size_t>{2, 2});
 }
 
-TEST_CASE("LR2021 requests RX reconfiguration only when gain or offset changes")
+TEST_CASE("LR2021 requests RX reconfiguration only when a receive setting changes")
 {
     Fixture f;
     f.bus.subscribe(f.radio);
     f.radio.taskHandle = reinterpret_cast<TaskHandle_t>(0x1234);
-    for (const auto key : {"Lr2021_0/ookGain", "Lr2021_0/offset"})
+    for (const auto &[key, value] : {std::pair{"Lr2021_0/ookGain", 7}, std::pair{"Lr2021_0/offset", 7},
+                                    std::pair{"Lr2021_0/modeS", 0}, std::pair{"Lr2021_0/modeS", 1}})
     {
-        f.config.values[key] = 7;
+        f.config.values[key] = value;
         xTaskNotifyCalled = false;
         f.bus.receive(GATAS::ConfigUpdatedMsg{f.config, etl::string_view("Lr2021_0")});
         REQUIRE(xTaskNotifyCalled);
@@ -979,7 +980,7 @@ namespace
         GATAS::RadioCapability::Ook1090};
     constexpr GATAS::LinkLayerConfig adsbLink{
         10, GATAS::ConspicuityProtocol::ADSB, true, 14, 0, 0, 0, {0},
-        GATAS::CombinedRadioRx::None, true, 1, 0x0285, true};
+        GATAS::CombinedRadioRx::None, true, 1, 0x0285};
     constexpr GATAS::RfConfig hdrRf{
         GATAS::Modulation::GFSK, 869'525'000, 200'000, 27, 234'300, 200'000, 50'000, 5,
         GATAS::RadioCapability::Gfsk868};
@@ -1081,6 +1082,8 @@ TEST_CASE("LR2021 drains complete OOK captures and leaves partial captures for t
 TEST_CASE("LR2021 queues a full ADS-B FIFO burst with room for Manchester decoding")
 {
     Fixture f;
+    f.config.values["Lr2021_0/modeS"] = 0;
+    f.radio.on_receive(GATAS::ConfigUpdatedMsg{f.config, Lr2021::NAMES[0]});
     const auto &rf = adsbRf;
     f.radio.configure({&adsbLink, &rf, rf.baseFrequency, 0}, false, 0);
     f.radio.listen();
@@ -1174,11 +1177,10 @@ TEST_CASE("LR2021 programs OOK from the link settings independently of protocol"
     link.configuredProtocol = GATAS::ConspicuityProtocol::OGN;
     link.packetLength = 7;
     link.ookPreamble = 0x1234;
-    link.ookDf17Detector = false;
     f.radio.configure({&link, &rf, rf.baseFrequency, 0}, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(14 == command(0x0282).at(6));
-    REQUIRE(std::vector<uint8_t>{2, 0x88, 0x12, 0x34, 15, 0, 0x20} == command(0x0288));
+    REQUIRE(std::vector<uint8_t>{2, 0x88, 0x12, 0x34, 15, 0, 0} == command(0x0288));
 }
 
 TEST_CASE("LR2021 verifies the masked OOK write and restores the original byte after retry")
@@ -1201,12 +1203,11 @@ TEST_CASE("LR2021 verifies the masked OOK write and restores the original byte a
     REQUIRE(RadioTest::ookTiming == 0x65);
 }
 
-TEST_CASE("LR2021 delivers a padded DF11 capture then DF17 without a prefix or FIFO restart")
+TEST_CASE("LR2021 decodes queued DF11 and DF17 captures across a Mode S setting change")
 {
     Fixture f;
-    auto profile = adsbLink;
-    profile.ookDf17Detector = false;
-    f.radio.configure({&profile, &adsbRf, adsbRf.baseFrequency, 0}, false, 0);
+    const GATAS::RadioParameters profile{&adsbLink, &adsbRf, adsbRf.baseFrequency, 0};
+    f.radio.configure(profile, false, 0);
     f.radio.listen();
     RadioTest::reset();
     lrReply({0, 28, 80, 80, 0, 0});
@@ -1237,13 +1238,28 @@ TEST_CASE("LR2021 delivers a padded DF11 capture then DF17 without a prefix or F
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(commandCount(0x020c) == 0);
 
+    f.config.values["Lr2021_0/modeS"] = 0;
+    f.radio.on_receive(GATAS::ConfigUpdatedMsg{f.config, Lr2021::NAMES[0]});
+    f.radio.configure(profile, false, 0);
+    f.radio.listen();
+    RadioTest::reset();
+    lrReply({0, 28, 80, 80, 0, 0});
+    lrReply({0, 28});
+    const auto payloadStart = RadioTest::response.size();
+    append(longReply);
+    // The restricted detector consumes the first eight chips of the payload.
+    RadioTest::response.erase(RadioTest::response.begin() + payloadStart);
+    RadioTest::response.push_back(0);
+    f.radio.receiveOOKPacket();
+    REQUIRE_FALSE(f.radio.hasHalError());
+
     struct Receiver : etl::message_router<Receiver, GATAS::RadioRxManchesterMsg>
     {
-        uint8_t frames[2][14]{};
+        uint8_t frames[3][14]{};
         unsigned count = 0;
         void on_receive(const GATAS::RadioRxManchesterMsg &msg)
         {
-            REQUIRE(count < 2);
+            REQUIRE(count < 3);
             REQUIRE(msg.lengthBytes == 14);
             REQUIRE(msg.errorSpan()[0] == 0);
             REQUIRE(msg.errorSpan()[13] == (count ? 0 : 255));
@@ -1264,7 +1280,8 @@ TEST_CASE("LR2021 delivers a padded DF11 capture then DF17 without a prefix or F
     }
     REQUIRE(taskDrained);
     f.bus.unsubscribe(receiver);
-    REQUIRE(receiver.count == 2);
+    REQUIRE(receiver.count == 3);
     REQUIRE(std::equal(shortReply, shortReply + 7, receiver.frames[0]));
     REQUIRE(std::equal(longReply, longReply + 14, receiver.frames[1]));
+    REQUIRE(std::equal(longReply, longReply + 14, receiver.frames[2]));
 }

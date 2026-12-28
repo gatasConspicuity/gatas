@@ -9,6 +9,7 @@ let instance;
 
 export class GaTasStore {
   #configurationDownload;
+  #configurationRequest = Promise.resolve();
 
   availableHardware = [{ name: "-", hardware: "-" }, { name: "GATAS Custom", hardware: "PICO_2RADIO" }, { name: "GATAS Pulse", hardware: "WAVESHARE_LITE" }, { name: "GATAS Dual LR2021", hardware: "GATAS_DUAL_LR2021" }];
 
@@ -204,13 +205,32 @@ export class GaTasStore {
    * @returns
    */
   fetch(path, requestOptions) {
-    return fetch(path, {
+    if (path === configPath || (path.startsWith("/api/Config/") && path.endsWith(".ini"))) {
+      // The device serves INI through one shared response buffer.
+      const request = this.#configurationRequest.then(() => this.#fetch(path, requestOptions, true));
+      this.#configurationRequest = request.catch(() => {});
+      return request;
+    }
+    return this.#fetch(path, requestOptions);
+  }
+
+  #fetch(path, requestOptions, configurationRequest = false) {
+    const send = () => fetch(path, {
       ...requestOptions,
       signal: AbortSignal.timeout(5500),
-    })
-      .then((response) => {
+    });
+    const method = requestOptions?.method ?? "GET";
+    return send()
+      .then(async (response) => {
+        if (configurationRequest && method === "GET" && response.status === 429) {
+          const retryAfter = Number(response.headers.get("Retry-After") ?? 1);
+          const delay = Number.isFinite(retryAfter) && retryAfter >= 0 ? Math.min(retryAfter, 2) : 1;
+          await response.text();
+          await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+          response = await send();
+        }
         if (!response.ok) {
-          throw new Error(`Device rejected ${requestOptions?.method ?? "GET"} ${path} (${response.status})`);
+          throw new Error(`Device rejected ${method} ${path} (${response.status})`);
         }
         if (path.includes("SaveBr.json")) {
           this.state.configModified = false;

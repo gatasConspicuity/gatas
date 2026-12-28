@@ -17,17 +17,17 @@ using GATAS::RadioCapability;
 class TestRadio : public Radio
 {
     const uint8_t slot;
-    const RadioCapability rx;
+    const uint8_t rx;
     const RadioCapability tx;
 
 public:
     bool txEnabled = true;
 
-    TestRadio(etl::imessage_bus &bus, uint8_t slot, RadioCapability rx, RadioCapability tx)
-        : Radio(bus, Radio::NAMES[slot]), slot(slot), rx(rx), tx(tx) {}
+    TestRadio(etl::imessage_bus &bus, uint8_t slot, RadioCapability rx, RadioCapability tx, uint8_t additionalRx = 0)
+        : Radio(bus, Radio::NAMES[slot]), slot(slot), rx(static_cast<uint8_t>(rx) | additionalRx), tx(tx) {}
 
     uint8_t radio() const override { return slot; }
-    bool supportsRx(RadioCapability capability) const override { return rx == capability; }
+    bool supportsRx(RadioCapability capability) const override { return (rx & static_cast<uint8_t>(capability)) != 0; }
     bool supportsTx(RadioCapability capability) const override { return txEnabled && tx == capability; }
     GATAS::PostConstruct postConstruct() override { return GATAS::PostConstruct::OK; }
     void start() override {}
@@ -121,6 +121,107 @@ TEST_CASE("Three mixed radios can schedule RX and select the third radio for TX"
     tx.radios[1] = &ook;
     tx.radios[2] = &gfsk;
     REQUIRE(2 == tx.selectRadio(ConspicuityProtocol::FLARM, RadioCapability::Gfsk868));
+}
+
+TEST_CASE("RX keeps ADS-B on the LR2021 and uses an available SX1262 for FLARM")
+{
+    etl::message_bus<8> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    TestRadio sx0(bus, 0, RadioCapability::Gfsk868, RadioCapability::Gfsk868, GATAS::LEGACY_RADIO_CAPABILITIES);
+    TestRadio lr0(bus, 1, RadioCapability::Ook1090, RadioCapability::Gfsk868, GATAS::LEGACY_RADIO_CAPABILITIES);
+    TestRadio sx1(bus, 2, RadioCapability::Gfsk868, RadioCapability::Gfsk868, GATAS::LEGACY_RADIO_CAPABILITIES);
+    RadioTunerRx tuner(bus, config, ownship);
+    tuner.radioCtxList.emplace_back(&tuner, sx0);
+    tuner.radioCtxList.emplace_back(&tuner, lr0);
+    tuner.radioCtxList.emplace_back(&tuner, sx1);
+    tuner.currentZone.set(CountryRegulations::Zone::ZONE1);
+    tuner.configuredProtocols = {
+        {ConspicuityProtocol::FLARM, ProtocolMode::RX},
+        {ConspicuityProtocol::ADSB, ProtocolMode::RX}};
+
+    etl::array<uint8_t, GATAS::RADIO_PROTOCOLS.size()> boost{};
+    tuner.assignProtocolsImpl(boost);
+
+    REQUIRE(tuner.radioCtxList[0].protocolTimings.empty());
+    const auto &adsb = tuner.radioCtxList[1].protocolTimings;
+    REQUIRE(1 == adsb.size());
+    REQUIRE(&CountryRegulations::ADSB_RX_TIMESLOT == adsb[0].protocolTimeConfig);
+    REQUIRE(1000 == adsb[0].end());
+    const auto &flarm = tuner.radioCtxList[2].protocolTimings;
+    REQUIRE_FALSE(flarm.empty());
+    for (const auto &entry : flarm)
+    {
+        if (entry.protocolTimeConfig)
+        {
+            REQUIRE(ConspicuityProtocol::FLARM == entry.protocolTimeConfig->radioConfig.protocol());
+        }
+    }
+}
+
+TEST_CASE("RX assigns the protocol with fewer capable receivers first")
+{
+    etl::message_bus<8> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    constexpr auto lora = static_cast<uint8_t>(RadioCapability::Lora868);
+    TestRadio dual(bus, 0, RadioCapability::Gfsk868, RadioCapability::Lora868, lora);
+    TestRadio gfsk(bus, 1, RadioCapability::Gfsk868, RadioCapability::Gfsk868);
+    RadioTunerRx tuner(bus, config, ownship);
+    tuner.radioCtxList.emplace_back(&tuner, dual);
+    tuner.radioCtxList.emplace_back(&tuner, gfsk);
+    tuner.currentZone.set(CountryRegulations::Zone::ZONE1);
+    tuner.configuredProtocols = {
+        {ConspicuityProtocol::FLARM, ProtocolMode::RX},
+        {ConspicuityProtocol::FANET, ProtocolMode::RX}};
+
+    etl::array<uint8_t, GATAS::RADIO_PROTOCOLS.size()> boost{};
+    tuner.assignProtocolsImpl(boost);
+
+    const auto &fanet = tuner.radioCtxList[0].protocolTimings;
+    REQUIRE(1 == fanet.size());
+    REQUIRE(ConspicuityProtocol::FANET == fanet[0].protocolTimeConfig->radioConfig.protocol());
+    const auto &flarm = tuner.radioCtxList[1].protocolTimings;
+    REQUIRE_FALSE(flarm.empty());
+    REQUIRE(ConspicuityProtocol::FLARM == flarm[0].protocolTimeConfig->radioConfig.protocol());
+}
+
+TEST_CASE("RX balances airtime when all capable radios already have work")
+{
+    etl::message_bus<8> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    constexpr auto lora = static_cast<uint8_t>(RadioCapability::Lora868);
+    TestRadio ook(bus, 0, RadioCapability::Ook1090, RadioCapability::Lora868, lora);
+    TestRadio gfsk(bus, 1, RadioCapability::Gfsk868, RadioCapability::Lora868, lora);
+    RadioTunerRx tuner(bus, config, ownship);
+    tuner.radioCtxList.emplace_back(&tuner, ook);
+    tuner.radioCtxList.emplace_back(&tuner, gfsk);
+    tuner.currentZone.set(CountryRegulations::Zone::ZONE1);
+    tuner.configuredProtocols = {
+        {ConspicuityProtocol::FANET, ProtocolMode::RX},
+        {ConspicuityProtocol::FLARM, ProtocolMode::RX},
+        {ConspicuityProtocol::ADSB, ProtocolMode::RX}};
+
+    const auto hasFullFanetSlot = [](const auto &ctx)
+    {
+        return etl::any_of(ctx.protocolTimings.begin(), ctx.protocolTimings.end(), [](const auto &entry)
+        {
+            return entry.protocolTimeConfig && entry.protocolTimeConfig->radioConfig.protocol() == ConspicuityProtocol::FANET &&
+                   entry.end() - entry.start() == 1000;
+        });
+    };
+    etl::array<uint8_t, GATAS::RADIO_PROTOCOLS.size()> boost{};
+    tuner.assignProtocolsImpl(boost);
+    // FLARM takes 800 ms and ADS-B takes 1000 ms, so the FLARM radio also gets FANET.
+    REQUIRE_FALSE(hasFullFanetSlot(tuner.radioCtxList[0]));
+    REQUIRE(hasFullFanetSlot(tuner.radioCtxList[1]));
+
+    boost[GATAS::radioProtocolIndex(ConspicuityProtocol::FLARM)] = 1;
+    tuner.assignProtocolsImpl(boost);
+    // Two FLARM windows now take 1600 ms, making the ADS-B radio the lighter option.
+    REQUIRE(hasFullFanetSlot(tuner.radioCtxList[0]));
+    REQUIRE_FALSE(hasFullFanetSlot(tuner.radioCtxList[1]));
 }
 
 TEST_CASE("TX falls back when the RX assignment cannot transmit the requested profile")
