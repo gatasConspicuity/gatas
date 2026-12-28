@@ -1108,8 +1108,8 @@ TEST_CASE("LR2021 queues a full ADS-B FIFO burst with room for Manchester decodi
         {
             REQUIRE(GATAS::ConspicuityProtocol::ADSB == msg.protocol);
             REQUIRE(14 == msg.lengthBytes);
-            REQUIRE(0x80 == msg.frame.get()[0]);
-            REQUIRE(frames * 0x10 == msg.frame.get()[1]);
+            REQUIRE((0x80 | (frames >> 3)) == msg.frame.get()[0]);
+            REQUIRE((frames & 7) * 0x20 == msg.frame.get()[1]);
             ++frames;
         }
         void on_receive_unknown(const etl::imessage &) {}
@@ -1241,15 +1241,21 @@ TEST_CASE("LR2021 decodes queued DF11 and DF17 captures across a Mode S setting 
     f.config.values["Lr2021_0/modeS"] = 0;
     f.radio.on_receive(GATAS::ConfigUpdatedMsg{f.config, Lr2021::NAMES[0]});
     f.radio.configure(profile, false, 0);
+    REQUIRE(std::vector<uint8_t>{2, 0x84, 0, 0, 0, 0x25, 0x88} == command(0x0284));
+    REQUIRE(std::vector<uint8_t>{2, 0x88, 0x02, 0x85, 13, 0, 0x20} == command(0x0288));
     f.radio.listen();
     RadioTest::reset();
     lrReply({0, 28, 80, 80, 0, 0});
     lrReply({0, 28});
     const auto payloadStart = RadioTest::response.size();
     append(longReply);
-    // The restricted detector consumes the first eight chips of the payload.
-    RadioTest::response.erase(RadioTest::response.begin() + payloadStart);
-    RadioTest::response.push_back(0);
+    // The restricted detector consumes the first six chips of the payload.
+    for (size_t i = payloadStart; i + 1 < RadioTest::response.size(); ++i)
+    {
+        RadioTest::response[i] = static_cast<uint8_t>((RadioTest::response[i] << 6) |
+                                                       (RadioTest::response[i + 1] >> 2));
+    }
+    RadioTest::response.back() <<= 6;
     f.radio.receiveOOKPacket();
     REQUIRE_FALSE(f.radio.hasHalError());
 
@@ -1261,6 +1267,7 @@ TEST_CASE("LR2021 decodes queued DF11 and DF17 captures across a Mode S setting 
         {
             REQUIRE(count < 3);
             REQUIRE(msg.lengthBytes == 14);
+            REQUIRE(msg.df17PrefixRestored == (count == 2));
             REQUIRE(msg.errorSpan()[0] == 0);
             REQUIRE(msg.errorSpan()[13] == (count ? 0 : 255));
             etl::copy_n(msg.frame.get(), 14, frames[count++]);

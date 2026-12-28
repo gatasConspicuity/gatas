@@ -45,7 +45,7 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for the Mode S preamble")
         f.radio.configure(profile, false, 0);
         const auto expected = modeS
                                   ? std::vector<uint8_t>{2, 0x88, 0x02, 0x85, 15, 0, 0}
-                                  : std::vector<uint8_t>{2, 0x88, 0xa9, 0x02, 15, 0, 0x20};
+                                  : std::vector<uint8_t>{2, 0x88, 0x02, 0x85, 13, 0, 0x20};
         REQUIRE(expected == command(0x0288));
         RadioTest::writes.clear();
     }

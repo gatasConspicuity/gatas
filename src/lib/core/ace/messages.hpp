@@ -174,6 +174,10 @@ namespace GATAS
     struct RadioRxManchesterMsg : public RadioRxMsgBase, public etl::message<201>
     {
         mutable PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> error;
+        // We leave it here for now... but I would rater see this in the Lr2021 driver
+        bool df17PrefixRestored = false;
+        bool df17EarlyLastBit = false;
+        bool df17EarlyLastBitError = false;
 
         explicit RadioRxManchesterMsg(GATAS::GlobalPoolConfiguration &pool, uint8_t *data_, uint8_t *error_, size_t length_, uint32_t epochSeconds_, uint32_t frequency_, GATAS::ConspicuityProtocol protocol_, int8_t rssidBm_, GATAS::TrafficIngress ingress_ = GATAS::TrafficIngress::Transceiver)
             : RadioRxMsgBase(pool, data_, length_, epochSeconds_, frequency_, protocol_, rssidBm_, ingress_), error(pool, error_) {}

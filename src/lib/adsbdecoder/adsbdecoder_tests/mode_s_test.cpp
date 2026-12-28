@@ -98,3 +98,36 @@ TEST_CASE("Mode S classifies the nominal payload and keeps parity overlays out o
     REQUIRE(json.find("8da82aa0ea3ab8674b5c08bb9580") != json.npos);
 
 }
+
+TEST_CASE("DF17 early capture alignment is chosen only when CRC validates it")
+{
+    etl::message_bus<4> bus;
+    MockConfig config{bus};
+    GATAS::OwnshipState ownship;
+    ADSBDecoder decoder{bus, config, ownship};
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(decoder.postConstruct() == GATAS::PostConstruct::OK);
+    decoder.start();
+    auto &pool = BaseModule::getGlobalPool();
+    constexpr uint8_t original[]{0x8d, 0x50, 0x2c, 0xd1, 0x58, 0x99, 0x92,
+                                 0xec, 0xba, 0xf1, 0xa4, 0x14, 0x0b, 0x65};
+    auto *frame = static_cast<uint8_t *>(pool.alloc(14));
+    auto *errors = static_cast<uint8_t *>(pool.alloc(14));
+    REQUIRE(frame);
+    REQUIRE(errors);
+    // Normal reconstruction prepends 100, but the capture starts with the
+    // last of those bits. The resulting frame has one extra zero at bit 2.
+    frame[0] = static_cast<uint8_t>(0x80 | ((original[0] & 0x3f) >> 1));
+    for (size_t i = 1; i < 14; ++i)
+    {
+        frame[i] = static_cast<uint8_t>((original[i - 1] << 7) | (original[i] >> 1));
+    }
+    etl::fill_n(errors, 14, 0);
+    GATAS::RadioRxManchesterMsg message{pool, frame, errors, 14, 0, 1'090'000'000,
+                                       GATAS::ConspicuityProtocol::ADSB, -65};
+    message.df17PrefixRestored = true;
+    message.df17EarlyLastBit = (original[13] & 1) != 0;
+    bus.receive(message);
+    REQUIRE(1 == decoder.modeS.valid17);
+    REQUIRE(0 == decoder.statistics.crcErrors);
+}

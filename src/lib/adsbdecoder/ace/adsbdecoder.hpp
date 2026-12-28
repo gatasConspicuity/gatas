@@ -119,7 +119,7 @@ private:
     void on_receive(const GATAS::RadioRxMsg &msg);
     void on_receive(const GATAS::RadioRxManchesterMsg &msg);
 
-    void processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors = {});
+    void processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors = {}, bool df17PrefixRestored = false, bool earlyLastBit = false, bool earlyLastBitError = false);
 
     bool outOfAltitudeRange(const GATAS::OwnshipPositionInfo &opi, int32_t otherellipseHeight);
 

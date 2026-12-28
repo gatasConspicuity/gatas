@@ -99,17 +99,20 @@ void RxDataFrameQueue::radioQueueTask(void *arg)
 
                 if (rxFrame.restoreDf17Prefix)
                 {
-                    // The LR2021 detector consumed the known DF bits 1000. Restore them and
-                    // shift the captured remainder back to a byte-aligned 112-bit Mode S frame.
+                    msg.df17PrefixRestored = true;
+                    msg.df17EarlyLastBit = (msg.frame.get()[byteLength - 1] & 0x04) != 0;
+                    msg.df17EarlyLastBitError = (msg.error.get()[byteLength - 1] & 0x04) != 0;
+                    // The detector consumed the known DF prefix 100. Restore it and
+                    // align the remaining captured bits with the Mode S frame.
                     for (size_t i = byteLength - 1; i > 0; --i)
                     {
-                        msg.frame.get()[i] = static_cast<uint8_t>((msg.frame.get()[i - 1] << 4) |
-                                                                  (msg.frame.get()[i] >> 4));
-                        msg.error.get()[i] = static_cast<uint8_t>((msg.error.get()[i - 1] << 4) |
-                                                                  (msg.error.get()[i] >> 4));
+                        msg.frame.get()[i] = static_cast<uint8_t>((msg.frame.get()[i - 1] << 5) |
+                                                                  (msg.frame.get()[i] >> 3));
+                        msg.error.get()[i] = static_cast<uint8_t>((msg.error.get()[i - 1] << 5) |
+                                                                  (msg.error.get()[i] >> 3));
                     }
-                    msg.frame.get()[0] = static_cast<uint8_t>(0x80 | (msg.frame.get()[0] >> 4));
-                    msg.error.get()[0] = static_cast<uint8_t>(msg.error.get()[0] >> 4);
+                    msg.frame.get()[0] = static_cast<uint8_t>(0x80 | (msg.frame.get()[0] >> 3));
+                    msg.error.get()[0] = static_cast<uint8_t>(msg.error.get()[0] >> 3);
                 }
 
                 // Handle multi protocol situations

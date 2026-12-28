@@ -588,7 +588,8 @@ namespace GATAS
         PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> frame;
         size_t length; // Length of the data frame in bytes
         int8_t rssidBm;
-        bool restoreDf17Prefix = false; // The OOK detector consumed the first four DF bits.
+        // Same as RadioRxManchesterMsg we should mvoe this during a cleanup
+        bool restoreDf17Prefix = false; // The OOK detector consumed the first three DF bits.
     };
 
     /**

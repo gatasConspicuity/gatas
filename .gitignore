@@ -44,3 +44,6 @@ __pycache__/
 /docker-compose.yml
 
 /src/pico/gatas_local_config.ini
+
+#MitCAD
+*-lock

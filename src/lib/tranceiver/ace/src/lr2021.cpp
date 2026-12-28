@@ -369,16 +369,17 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         const lr20xx_radio_ook_pkt_params_t packet{
             16, LR20XX_RADIO_OOK_ADDRESS_FILTERING_DISABLED, LR20XX_RADIO_OOK_HEADER_IMPLICIT,
             static_cast<uint8_t>(config.encodedPacketLength()), LR20XX_RADIO_OOK_CRC_OFF, LR20XX_RADIO_OOK_ENCODING_OFF};
-        // The DF17 detector consumes the final eight preamble chips and four DF bits. For
-        // preamble-only reception, use the original detector flags. The sync word is empty
-        // in the scheduled Mode S profile, and hardware payload encoding is off.
-        const uint16_t detectorPattern = df17Detector ? 0xA902 : config.ookPreamble;
+        // DF17 filtering uses the first 14 preamble chips as a detector and the
+        // remaining two chips plus the first three DF bits as a raw sync word.
+        const uint8_t df17Sync[4] = {0, 0, 0, 0x25};
         const lr20xx_radio_ook_rx_detector_t detector{
-            detectorPattern, 15, 0, LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, !df17Detector};
+            config.ookPreamble, static_cast<uint8_t>(df17Detector ? 13 : 15), 0,
+            LR20XX_RADIO_OOK_RX_DETECTOR_SFD_TYPE_FALLING_EDGE, 0, !df17Detector};
         if (!check(lr20xx_radio_common_set_pkt_type(this, LR20XX_RADIO_COMMON_PKT_TYPE_OOK)) ||
             !check(lr20xx_radio_ook_set_modulation_params(this, &modulation)) ||
             !check(lr20xx_radio_ook_set_packet_params(this, &packet)) ||
-            !check(lr20xx_radio_ook_set_syncword(this, config.syncWord.data(), config.syncLength, LR20XX_RADIO_OOK_SYNCWORD_MSBF)) ||
+            !check(lr20xx_radio_ook_set_syncword(this, df17Detector ? df17Sync : config.syncWord.data(),
+                                                df17Detector ? 8 : config.syncLength, LR20XX_RADIO_OOK_SYNCWORD_MSBF)) ||
             !check(lr20xx_radio_ook_set_rx_detector(this, &detector)) ||
             !check(lr20xx_radio_common_set_agc_gain(this, static_cast<lr20xx_radio_common_gain_step_t>(gain))) ||
             !check(lr20xx_regmem_write_regmem32_mask(this, OOK_TIMING_REGISTER, 0xFF, 0x18)))

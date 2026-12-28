@@ -94,11 +94,11 @@ void ADSBDecoder::on_receive(const GATAS::RadioRxManchesterMsg &msg)
 {
     if (msg.protocol != GATAS::ConspicuityProtocol::ADSB || msg.ingress != GATAS::TrafficIngress::Transceiver)
     {
-        processAdsbData(msg, msg.errorSpan());
+        processAdsbData(msg, msg.errorSpan(), msg.df17PrefixRestored, msg.df17EarlyLastBit, msg.df17EarlyLastBitError);
         return;
     }
     const auto start = CoreUtils::timeUs32Raw();
-    processAdsbData(msg, msg.errorSpan());
+    processAdsbData(msg, msg.errorSpan(), msg.df17PrefixRestored, msg.df17EarlyLastBit, msg.df17EarlyLastBitError);
     const uint32_t elapsed = CoreUtils::timeUs32Raw() - start;
     SpinlockGuard guard(CoreUtils::sharedSpinLock());
     modeS.decodeUs += elapsed;
@@ -116,7 +116,7 @@ void ADSBDecoder::ownAltitude(int32_t feet)
     }
 }
 
-void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors)
+void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors, bool df17PrefixRestored, bool earlyLastBit, bool earlyLastBitError)
 {
     ++statistics.framesReceived;
     statistics.transceiverFramesReceived += msg.ingress == GATAS::TrafficIngress::Transceiver;
@@ -150,6 +150,35 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
     }
 
     const bool radio = msg.ingress == GATAS::TrafficIngress::Transceiver && errors.size() == length;
+    uint8_t earlyFrame[GATAS::MAX_MODE_S_MESSAGE_LENGTH];
+    uint8_t earlyErrors[GATAS::MAX_MODE_S_MESSAGE_LENGTH];
+    const uint8_t captureStart = (data[0] >> 2) & 7;
+    if (df17PrefixRestored && length == sizeof(earlyFrame) && errors.size() == length &&
+        (captureStart == 1 || captureStart == 2))
+    {
+        // Some LR2021 captures begin one bit early. Only select the alternate
+        // alignment when its reconstructed DF17 has a valid CRC after correction.
+        for (size_t i = 0; i < length; ++i)
+        {
+            earlyFrame[i] = static_cast<uint8_t>((data[i] << 1) | (i + 1 < length ? data[i + 1] >> 7 : 0));
+            earlyErrors[i] = static_cast<uint8_t>((errors[i] << 1) | (i + 1 < length ? errors[i + 1] >> 7 : 0));
+        }
+        earlyFrame[length - 1] |= earlyLastBit;
+        earlyErrors[length - 1] |= earlyLastBitError;
+        earlyFrame[0] = static_cast<uint8_t>(0x80 | (earlyFrame[0] & 0x3f));
+        earlyErrors[0] &= 0x3f;
+        uint8_t normalProbe[GATAS::MAX_MODE_S_MESSAGE_LENGTH];
+        uint8_t earlyProbe[GATAS::MAX_MODE_S_MESSAGE_LENGTH];
+        std::memcpy(normalProbe, data, length);
+        std::memcpy(earlyProbe, earlyFrame, length);
+        if ((earlyFrame[0] >> 3) == 17 &&
+            ADSB::Correct({normalProbe, length}, errors) < 0 &&
+            ADSB::Correct({earlyProbe, length}, {earlyErrors, length}) >= 0)
+        {
+            data = earlyFrame;
+            errors = {earlyErrors, length};
+        }
+    }
     int8_t repair = -1;
     // Only flagged bits can be corrected. Keep candidates with a damaged DF field.
     uint8_t correctedData[GATAS::MAX_MODE_S_MESSAGE_LENGTH];
