@@ -15,6 +15,10 @@
 #define LWIP_HTTPD_SUPPORT_POST 1
 #define LWIP_HTTPD_FILE_EXTENSION 1
 #define LWIP_HTTPD_CUSTOM_FILES 1
+// httpd can release pooled response data before TCP acknowledges it.
+#define HTTP_IS_DATA_VOLATILE(hs) \
+    ((HTTP_IS_DYNAMIC_FILE(hs) || ((hs)->handle && (hs)->handle->pextension && \
+      ((hs)->handle->flags & FS_FILE_FLAGS_CUSTOM))) ? TCP_WRITE_FLAG_COPY : 0)
 
 // Required for the PICO and FreeRTOS
 #define TCPIP_THREAD_STACKSIZE 2048 // mDNS needs more stack
