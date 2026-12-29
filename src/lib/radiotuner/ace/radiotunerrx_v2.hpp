@@ -116,7 +116,7 @@ private:
             for (auto it = protocolTimings.begin(); it != protocolTimings.end(); ++it)
             {
                 const auto &ts = *it;
-                const char *dsName = (ts.protocolTimeConfig != nullptr) ? GATAS::toString(ts.protocolTimeConfig->radioConfig.protocol()) : "NOOP";
+                const char *dsName = (ts.protocolTimeConfig != nullptr) ? ts.protocolTimeConfig->radioConfig.displayName() : "NOOP";
                 stream << "{\"ds\":\"" << dsName << "\",\"s\":" << ts.start() << ",\"e\":" << ts.end() << ",\"ch\":" << static_cast<uint8_t>(ts.channel) << "}";
                 if (etl::next(it) != protocolTimings.end())
                 {

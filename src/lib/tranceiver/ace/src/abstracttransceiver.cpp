@@ -114,7 +114,7 @@ void AbstractTransceiver::getData(etl::string_stream &stream, const etl::string_
     stream << ",\"halBusyTimeout:err\":" << halBusyTimeout;
     stream << ",\"halSpiErrors:err\":" << halSpiErrors;
     stream << ",\"mode\":" << "\"" << GATAS::modulationToString(lastRadioParameters.frequency->mode) << "\"";
-    stream << ",\"protocol\":" << "\"" << GATAS::toString(lastRadioParameters.config->protocol()) << "\"";
+    stream << ",\"protocol\":" << "\"" << lastRadioParameters.config->displayName() << "\"";
     stream << ",\"frequency:hz\":" << lastRadioParameters.hopFrequency;
     stream << ",\"powerdBm:dbm\":" << powerdBm;
     stream << ",\"radio\":" << radioNo;

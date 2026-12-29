@@ -1,5 +1,117 @@
 #include "radio_test_fixture.hpp"
 #include "poolexhaustion.hpp"
+#include "ace/manchester.hpp"
+#include "../../radiotuner/ace/countryregulations_v2.hpp"
+
+TEST_CASE("Combined FLARM and ADS-L frames are classified and aligned before dispatch")
+{
+    Fixture f;
+    bool adsl = false;
+    bool corrupt = false;
+    bool ognCombined = false;
+    SECTION("FLARM") {}
+    SECTION("ADS-L") { adsl = true; }
+    SECTION("FLARM with a Manchester error") { corrupt = true; }
+    SECTION("ADS-L with a Manchester error") { adsl = true; corrupt = true; }
+    SECTION("OGN in the OGN and ADS-L profile") { ognCombined = true; }
+    SECTION("ADS-L in the OGN and ADS-L profile") { ognCombined = true; adsl = true; }
+    const auto protocol = adsl ? GATAS::ConspicuityProtocol::ADSL_M_BAND :
+                          ognCombined ? GATAS::ConspicuityProtocol::OGN : GATAS::ConspicuityProtocol::FLARM;
+    const size_t payloadLength = adsl ? 24 : 26;
+    std::array<uint8_t, 29> decoded{};
+    decoded[0] = ognCombined ? (adsl ? 0x24 : 0x9b) : (adsl ? 0xe4 : 0x63);
+    decoded[1] = ognCombined ? (adsl ? 0xb1 : 0x2b) : (adsl ? 0x96 : 0xf5);
+    decoded[2] = ognCombined ? (adsl ? 0x80 : 0x60) : (adsl ? 0x30 : 0x6c);
+    const size_t payloadStart = ognCombined ? (adsl ? 20 : 21) : 23;
+    std::array<uint8_t, 26> payload{};
+    for (size_t i = 0; i < payloadLength; ++i)
+    {
+        payload[i] = static_cast<uint8_t>(i * 7 + 3);
+        for (size_t bit = 0; bit < 8; ++bit)
+        {
+            const size_t dst = payloadStart + i * 8 + bit;
+            decoded[dst / 8] |= ((payload[i] >> (7 - bit)) & 1U) << (7 - dst % 8);
+        }
+    }
+    auto &pool = BaseModule::getGlobalPool();
+    auto raw = static_cast<uint8_t *>(pool.alloc(58));
+    REQUIRE(raw != nullptr);
+    manchesterEncode(raw, decoded.data(), decoded.size());
+    if (corrupt)
+    {
+        raw[6] = static_cast<uint8_t>((raw[6] & 0x3f) | 0xc0);
+    }
+    GATAS::DataFrame frame{.epochSeconds = 0, .frequency = 868200000,
+        .config = ognCombined ? &CountryRegulations::PROTOCOL_RX_ADSLOGN : &CountryRegulations::PROTOCOL_RX_ADSLFLARM,
+        .frame = {pool, raw}, .length = 58, .rssidBm = -50};
+    REQUIRE(f.queue.push(etl::move(frame)));
+    struct Receiver : etl::message_router<Receiver, GATAS::RadioRxManchesterMsg>
+    {
+        GATAS::ConspicuityProtocol expected;
+        const std::array<uint8_t, 26> &payload;
+        size_t length;
+        bool corrupt;
+        unsigned count = 0;
+        Receiver(GATAS::ConspicuityProtocol p, const std::array<uint8_t, 26> &v, size_t n, bool c) : expected(p), payload(v), length(n), corrupt(c) {}
+        void on_receive(const GATAS::RadioRxManchesterMsg &msg)
+        {
+            REQUIRE(expected == msg.protocol);
+            const size_t offset = expected == GATAS::ConspicuityProtocol::ADSL_M_BAND ? 1 : 0;
+            REQUIRE(length + offset == msg.lengthBytes);
+            if (offset) { REQUIRE(24 == msg.frame.get()[0]); }
+            for (size_t i = 0; i < length; ++i)
+            {
+                if (!corrupt || i != 0)
+                {
+                    REQUIRE(payload[i] == msg.frame.get()[offset + i]);
+                }
+                REQUIRE((corrupt && i == 0 ? 0x40 : 0) == msg.error.get()[offset + i]);
+            }
+            ++count;
+        }
+        void on_receive_unknown(const etl::imessage &) {}
+    } receiver(protocol, payload, payloadLength, corrupt);
+    f.bus.subscribe(receiver);
+    REQUIRE(GATAS::PostConstruct::OK == f.queue.postConstruct());
+    try { RadioTest::createdTask(&f.queue); } catch (const RadioTest::EndTask &) {}
+    REQUIRE(1 == receiver.count);
+}
+
+TEST_CASE("Combined frame classifier tolerates one signature bit and rejects unknown or short frames")
+{
+    Fixture f;
+    const auto &config = CountryRegulations::PROTOCOL_RX_ADSLFLARM;
+    uint8_t frame[3]{0xe4, 0x96, 0x30};
+    REQUIRE(GATAS::ConspicuityProtocol::ADSL_M_BAND == f.queue.classifyCombinedFrame(config, frame, 3).protocol);
+    frame[0] ^= 1;
+    REQUIRE(GATAS::ConspicuityProtocol::ADSL_M_BAND == f.queue.classifyCombinedFrame(config, frame, 3).protocol);
+    frame[0] ^= 2;
+    REQUIRE(GATAS::ConspicuityProtocol::NONE == f.queue.classifyCombinedFrame(config, frame, 3).protocol);
+    REQUIRE(GATAS::ConspicuityProtocol::NONE == f.queue.classifyCombinedFrame(config, frame, 2).protocol);
+}
+
+TEST_CASE("Unknown combined captures are not dispatched")
+{
+    Fixture f;
+    auto &pool = BaseModule::getGlobalPool();
+    auto raw = static_cast<uint8_t *>(pool.alloc(58));
+    REQUIRE(raw != nullptr);
+    std::array<uint8_t, 29> unknown{};
+    manchesterEncode(raw, unknown.data(), unknown.size());
+    GATAS::DataFrame frame{.epochSeconds = 0, .frequency = 868200000,
+        .config = &CountryRegulations::PROTOCOL_RX_ADSLFLARM, .frame = {pool, raw}, .length = 58, .rssidBm = -50};
+    REQUIRE(f.queue.push(etl::move(frame)));
+    struct Receiver : etl::message_router<Receiver, GATAS::RadioRxManchesterMsg>
+    {
+        unsigned count = 0;
+        void on_receive(const GATAS::RadioRxManchesterMsg &) { ++count; }
+        void on_receive_unknown(const etl::imessage &) {}
+    } receiver;
+    f.bus.subscribe(receiver);
+    REQUIRE(GATAS::PostConstruct::OK == f.queue.postConstruct());
+    try { RadioTest::createdTask(&f.queue); } catch (const RadioTest::EndTask &) {}
+    REQUIRE(0 == receiver.count);
+}
 
 TEST_CASE("LR2021 reads use separate command and response CS transactions")
 {

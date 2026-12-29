@@ -492,6 +492,8 @@ class MonitorModule extends El {
       "NOOP": "#555",
       "ADSL FLARM": "#66bb6a",
       "ADSL OGN": "#ff9800",
+      "FLARM + ADS-L": "#66bb6a",
+      "OGN + ADS-L": "#ff9800",
       "NONE": "#333",
     };
 

@@ -524,6 +524,19 @@ namespace GATAS
             return configuredProtocol;
         }
 
+        const char *displayName() const
+        {
+            switch (combinedRx)
+            {
+            case CombinedRadioRx::AdslFlarm:
+                return "FLARM + ADS-L";
+            case CombinedRadioRx::AdslOgn:
+                return "OGN + ADS-L";
+            default:
+                return GATAS::toString(configuredProtocol);
+            }
+        }
+
         constexpr bool isIdle() const
         {
             return configuredProtocol == ConspicuityProtocol::NONE && combinedRx == CombinedRadioRx::None;

@@ -113,10 +113,9 @@ public:
     // Detect the Mode S preamble and let the decoder classify the downlink format.
     static constexpr GATAS::LinkLayerConfig PROTOCOL_ADSB          {10, GATAS::ConspicuityProtocol::ADSB,      true,  14, 0, 0, 0, {0}, GATAS::CombinedRadioRx::None, true, 1, 0x0285, true}; // LR2021 performs inverted-Manchester RX decoding.
 
-    // Needs further research I did not get reliable reception yet
-    static constexpr GATAS::LinkLayerConfig PROTOCOL_RX_ADSLFLARM  { 8, GATAS::ConspicuityProtocol::NONE,  true,  29, 16, 16, 0, {0x96, 0xA5}, GATAS::CombinedRadioRx::AdslFlarm, false, 1, 0};     // works to receive FLARM                                     // ADSL/FLARM RX Sync
+    // Combined receive profiles share an M-band syncword between two protocols.
+    static constexpr GATAS::LinkLayerConfig PROTOCOL_RX_ADSLFLARM  { 8, GATAS::ConspicuityProtocol::NONE,  true,  29, 16, 16, 0, {0x56, 0x66}, GATAS::CombinedRadioRx::AdslFlarm, false, 1, 0};
     static constexpr GATAS::LinkLayerConfig PROTOCOL_RX_ADSLOGN    { 9, GATAS::ConspicuityProtocol::NONE,    true,  29, 16, 16, 0, {0x99, 0x95}, GATAS::CombinedRadioRx::AdslOgn, false, 1, 0};     // ADSL/OGN RX SYNC
-    // Needs further research I did not get reliable reception yet
 
     // Europe
     static constexpr etl::array<ChannelTiming, 1> NOOP {ChannelTiming{Channel::CH00,      0, 1000, 0}};
@@ -124,6 +123,8 @@ public:
     static constexpr etl::array EU_FLARMT              {ChannelTiming{Channel::CH01,      0,  200, 0}, ChannelTiming{Channel::CH00, 400,  800, 0}, ChannelTiming{Channel::CH01, 800, 1000, 0}};
     static constexpr etl::array EU_OGNT                {ChannelTiming{Channel::CH00,      0,  200, 0}, ChannelTiming{Channel::CH01, 400,  800, 0}, ChannelTiming{Channel::CH00, 800, 1000, 0}};
     static constexpr etl::array EU_ADSLM               {ChannelTiming{Channel::CH00,    450,  800, 0}, ChannelTiming{Channel::CH01, 800, 1000, 0}};
+    static constexpr ProtocolRxTimeSlot EU_ADSLFLARM_RX{Zone::enum_type::ZONE1, Europe_m, PROTOCOL_RX_ADSLFLARM, etl::span(EU_FLARMT)};
+    static constexpr ProtocolRxTimeSlot EU_ADSLOGN_RX{Zone::enum_type::ZONE1, Europe_m, PROTOCOL_RX_ADSLOGN, etl::span(EU_OGNT)};
     static constexpr etl::array EU_ADSLO_HDR           {ChannelTiming{Channel::CH00,    200, 1000, 0}};
     static constexpr etl::array EU_ADSLO_HDRT_TRAFFIC  {ChannelTiming{Channel::CH00,    450, 1000, 0}};
     static constexpr etl::array EU_ADSLO_HDRT_UPLINK   {ChannelTiming{Channel::CH00,    200,  450, 1}}; // id=1 indicates Uplink for ADSL
@@ -134,9 +135,6 @@ public:
     static constexpr etl::array NA_OGNT                {ChannelTiming{Channel::CH65, 0, 1000, 0}};
     static constexpr etl::array NA_ADSL                {ChannelTiming{Channel::CH65, 0, 1000, 0}};
 
-    // static constexpr etl::array EU_ADSLFLARMT          {ChannelTiming{Channel::CH00,    400,  800, 0}, ChannelTiming{Channel::CH01, 800, 1200, 0}};
-    // static constexpr etl::array EU_ADSLOGNT            {ChannelTiming{Channel::CH01,    400,  800, 0}, ChannelTiming{Channel::CH00, 800, 1200, 0}};
-
     static constexpr ProtocolTxTimeSlot NOOP_TX_TIMESLOT{ CountryRegulations::Zone::enum_type::ZONE0, Europe_m,       PROTOCOL_NONE,  etl::span(NOOP), 0, 0, 0, 0, 0, 0};
     static constexpr ProtocolRxTimeSlot NOOP_RX_TIMESLOT{ CountryRegulations::Zone::enum_type::ZONE0, Europe_m,       PROTOCOL_NONE,  etl::span(NOOP)};
 
@@ -144,11 +142,6 @@ public:
      * When adding additional zones, all zones must be grpouped together
      */
     static constexpr etl::array protocolRxTimimgs {
-        // Needs further research
-        // ProtocolRxTimeSlot{ CountryRegulations::Zone::ZONE1, Europe,       PROTOCOL_RX_ADSLOGN,    etl::span(EU_ADSLOGNT)},
-        // ProtocolRxTimeSlot{ CountryRegulations::Zone::ZONE1, Europe,       PROTOCOL_RX_ADSLFLARM,  etl::span(EU_ADSLFLARMT)},
-        // Needs further research
-
         ProtocolRxTimeSlot{ CountryRegulations::Zone::enum_type::ZONE1, Europe_m,       PROTOCOL_FLARM,     etl::span(EU_FLARMT)},
         ProtocolRxTimeSlot{ CountryRegulations::Zone::enum_type::ZONE1, Europe_hdr,     PROTOCOL_ADSLO_HDR, etl::span(EU_ADSLO_HDR)},
         ProtocolRxTimeSlot{ CountryRegulations::Zone::enum_type::ZONE1, Europe_m,       PROTOCOL_ADSL,      etl::span(EU_ADSLM)},
@@ -413,6 +406,16 @@ public:
     static etl::vector<const ProtocolRxTimeSlot *, GATAS_MAX_SOURCE_PER_RADIO * GATAS_MAX_RADIOS> getProtocolRxTimingsForZone(Zone zone, const etl::span<const GATAS::ProtocolConfig> protocols)
     {
         etl::vector<const ProtocolRxTimeSlot *, GATAS_MAX_SOURCE_PER_RADIO * GATAS_MAX_RADIOS> result;
+        const auto enabled = [protocols](GATAS::ConspicuityProtocol protocol)
+        {
+            return etl::any_of(protocols.begin(), protocols.end(), [protocol](const auto &config)
+            {
+                return config.protocol == protocol && config.isRx();
+            });
+        };
+        const bool adsl = zone == Zone::enum_type::ZONE1 && enabled(GATAS::ConspicuityProtocol::ADSL_M_BAND);
+        const bool combinedFlarm = adsl && enabled(GATAS::ConspicuityProtocol::FLARM);
+        const bool combinedOgn = adsl && enabled(GATAS::ConspicuityProtocol::OGN);
         if (etl::any_of(protocols.begin(), protocols.end(), [](const auto &config)
                         { return config.protocol == GATAS::ConspicuityProtocol::ADSB && config.isRx(); }))
         {
@@ -420,6 +423,26 @@ public:
         }
         for (const auto &slot : protocolRxTimimgs)
         {
+            if (combinedFlarm && slot.zone == zone && slot.radioConfig.protocol() == GATAS::ConspicuityProtocol::FLARM)
+            {
+                if (!result.full())
+                {
+                    result.push_back(&EU_ADSLFLARM_RX);
+                }
+                continue;
+            }
+            if (combinedOgn && slot.zone == zone && slot.radioConfig.protocol() == GATAS::ConspicuityProtocol::OGN)
+            {
+                if (!result.full())
+                {
+                    result.push_back(&EU_ADSLOGN_RX);
+                }
+                continue;
+            }
+            if ((combinedFlarm || combinedOgn) && slot.zone == zone && slot.radioConfig.protocol() == GATAS::ConspicuityProtocol::ADSL_M_BAND)
+            {
+                continue;
+            }
             auto isDs = etl::find_if(protocols.cbegin(), protocols.cend(), [slot](GATAS::ProtocolConfig ds)
                                      { return slot.radioConfig.isRxProtocol(ds.protocol) && ds.isRx(); });
 

@@ -29,10 +29,11 @@ private:
     struct
     {
         uint32_t totalQueued = 0;
-        // Dispatched frames plus Manchester error-buffer allocation failures equal totalQueued.
+        // Dispatched, unrecognized, and allocation-failed frames sum to totalQueued.
         uint32_t framesDispatched = 0;
         uint32_t queueFull = 0;
         uint32_t manchesterErrorAllocFailures = 0;
+        uint32_t unrecognizedCombinedFrames = 0;
     } statistics;
 
     TaskHandle_t taskHandle;
@@ -63,5 +64,5 @@ public:
 
     bool push(GATAS::DataFrame &&frame);
 
-    RadioFrameMatch classifyCombinedFrame(const GATAS::LinkLayerConfig &config, uint32_t frame[], uint8_t frameLength);
+    RadioFrameMatch classifyCombinedFrame(const GATAS::LinkLayerConfig &config, const uint8_t frame[], size_t frameLength);
 };

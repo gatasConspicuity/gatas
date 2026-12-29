@@ -47,7 +47,8 @@ void RxDataFrameQueue::getData(etl::string_stream &stream, const etl::string_vie
     stream << "\"framesDispatched:k\":\"" << statistics.framesDispatched << "\",";
     stream << "\"queueDepth:k\":\"" << dataQueue.size() << "\",";
     stream << "\"queueFull:err\":\"" << statistics.queueFull << "\",";
-    stream << "\"manchesterErrorAllocFailures:err\":\"" << statistics.manchesterErrorAllocFailures << "\"";
+    stream << "\"manchesterErrorAllocFailures:err\":\"" << statistics.manchesterErrorAllocFailures << "\",";
+    stream << "\"unrecognizedCombinedFrames:k\":\"" << statistics.unrecognizedCombinedFrames << "\"";
     stream << "}";
 }
 
@@ -126,23 +127,26 @@ void RxDataFrameQueue::radioQueueTask(void *arg)
                     msg.error.get()[0] = static_cast<uint8_t>(msg.error.get()[0] >> 3);
                 }
 
-                // Handle multi protocol situations
-                // auto ds = classifyCombinedFrame(*rxFrame.config, msg.frame32(), rxFrame.length );
-                // if (GATAS::radioProtocolIndex(ds.protocol) < GATAS::RADIO_PROTOCOLS.size())
-                // {
-                //     bitShift(
-                //         msg.frame,
-                //         msg.lengthBytes,
-                //         ds.bitsToShift);
-
-                //     bitShift(
-                //         msg.error,
-                //         msg.lengthBytes,
-                //         ds.bitsToShift);
-
-                //     msg.lengthBytes = ds.frameLength;
-                //     msg.protocol = ds.protocol;
-                // }
+                if (rxFrame.config->combinedRx != GATAS::CombinedRadioRx::None)
+                {
+                    const auto match = classifyCombinedFrame(*rxFrame.config, msg.frame.get(), msg.lengthBytes);
+                    if (match.protocol == GATAS::ConspicuityProtocol::NONE ||
+                        msg.lengthBytes * 8 < static_cast<size_t>(match.bitsToShift) + static_cast<size_t>(match.frameLength) * 8)
+                    {
+                        ++statistics.unrecognizedCombinedFrames;
+                        continue;
+                    }
+                    bitShift(msg.frame.get(), msg.lengthBytes, match.bitsToShift);
+                    bitShift(msg.error.get(), msg.lengthBytes, match.bitsToShift);
+                    if (match.protocol == GATAS::ConspicuityProtocol::ADSL_M_BAND)
+                    {
+                        // The fixed ADS-L length byte is part of the matched sync tail.
+                        msg.frame.get()[0] = 24;
+                        msg.error.get()[0] = 0;
+                    }
+                    msg.lengthBytes = match.frameLength;
+                    msg.protocol = match.protocol;
+                }
 
                 getBus().receive(msg);
                 ++statistics.framesDispatched;
@@ -172,23 +176,36 @@ void RxDataFrameQueue::on_receive_unknown(const etl::imessage &msg)
     (void)msg;
 }
 
-RxDataFrameQueue::RadioFrameMatch RxDataFrameQueue::classifyCombinedFrame(const GATAS::LinkLayerConfig &config, uint32_t frame[], uint8_t frameLengthBytes) // resolve multi-system receptions into unique types
+RxDataFrameQueue::RadioFrameMatch RxDataFrameQueue::classifyCombinedFrame(const GATAS::LinkLayerConfig &config, const uint8_t frame[], size_t frameLengthBytes)
 {
+    if (frameLengthBytes < 3)
+    {
+        return {GATAS::ConspicuityProtocol::NONE, 0, 0};
+    }
+    const auto matches = [frame](const uint8_t (&signature)[3], const uint8_t (&mask)[3])
+    {
+        unsigned differences = 0;
+        for (size_t i = 0; i < 3; ++i)
+        {
+            differences += Count1s(static_cast<uint32_t>((frame[i] ^ signature[i]) & mask[i]));
+        }
+        return differences <= 1;
+    };
     if (config.combinedRx == GATAS::CombinedRadioRx::AdslOgn) // if OGN+ADSL SYNC
     {
-        const uint32_t SignADSL32[] = {0x0080B124};
-        const uint32_t MaskADSL32[] = {0x00F0FFFF};
-        const uint32_t SignOGN32[] = {0x00602B9B};
-        const uint32_t MaskOGN32[] = {0x00F8FFFF};
+        const uint8_t SignADSL32[] = {0x24, 0xb1, 0x80};
+        const uint8_t MaskADSL32[] = {0xff, 0xff, 0xf0};
+        const uint8_t SignOGN32[] = {0x9b, 0x2b, 0x60};
+        const uint8_t MaskOGN32[] = {0xff, 0xff, 0xf8};
 
-        if (diffBits<1>(frame, SignADSL32, MaskADSL32) <= 1)
+        if (matches(SignADSL32, MaskADSL32))
         {
             return {
                 .protocol = GATAS::ConspicuityProtocol::ADSL_M_BAND,
-                .bitsToShift = 20,
+                .bitsToShift = 12, // Keep the fixed length byte expected by ADSLAce.
                 .frameLength = 25 /*CountryRegulations::PROTOCOL_ADSL.packetLength */};
         }
-        else if (diffBits<1>(frame, SignOGN32, MaskOGN32) <= 1)
+        else if (matches(SignOGN32, MaskOGN32))
         {
             return {
                 .protocol = GATAS::ConspicuityProtocol::OGN,
@@ -198,30 +215,29 @@ RxDataFrameQueue::RadioFrameMatch RxDataFrameQueue::classifyCombinedFrame(const 
     }
     if (config.combinedRx == GATAS::CombinedRadioRx::AdslFlarm) // if FLARM+ADSL SYNC
     {
-        const uint32_t SignADSL32[] = {0x003096E4};
-        const uint32_t MaskADSL32[] = {0x00FEFFFF};
-        const uint32_t SignFLR32[] = {0xA22C0000};
-        const uint32_t MaskFLR32[] = {0xFFFE0000};
-        if (diffBits<1>(frame, SignADSL32, MaskADSL32) <= 1)
+        const uint8_t SignADSL32[] = {0xe4, 0x96, 0x30};
+        const uint8_t SignFLR32[] = {0x63, 0xf5, 0x6c};
+        const uint8_t mask[] = {0xff, 0xff, 0xfe};
+        if (matches(SignADSL32, mask))
         {
             return {
                 .protocol = GATAS::ConspicuityProtocol::ADSL_M_BAND,
-                .bitsToShift = 6,
-                .frameLength = 26 /*CountryRegulations::PROTOCOL_ADSL.packetLength*/};
+                .bitsToShift = 15,
+                .frameLength = 25}; // Includes the ADS-L length byte.
         }
-        else if (diffBits<1>(frame, SignFLR32, MaskFLR32) <= 1)
+        else if (matches(SignFLR32, mask))
         {
             return {
                 .protocol = GATAS::ConspicuityProtocol::FLARM,
-                .bitsToShift = 15,
+                .bitsToShift = 23,
                 .frameLength = 26 /*CountryRegulations::PROTOCOL_FLARM.packetLength*/};
         }
     }
 
     return {
-        .protocol = config.protocol(),
+        .protocol = GATAS::ConspicuityProtocol::NONE,
         .bitsToShift = 0,
-        .frameLength = frameLengthBytes};
+        .frameLength = 0};
 }
 
 uint32_t RxDataFrameQueue::CRCsyndrome(uint8_t Bit)

@@ -1,6 +1,40 @@
 #include "radio_test_fixture.hpp"
 #include "../../../src/lib/radiotuner/ace/countryregulations_v2.hpp"
 
+TEST_CASE("Radio monitor names combined receive profiles")
+{
+    Fixture f;
+    const auto &rf = CountryRegulations::Europe_m;
+    const auto check = [&](const GATAS::LinkLayerConfig &link, etl::string_view expected)
+    {
+        f.radio.configure({&link, &rf, rf.baseFrequency, 0}, false, 0);
+        REQUIRE_FALSE(f.radio.hasHalError());
+        etl::string<1024> status;
+        etl::string_stream stream(status);
+        f.radio.getData(stream, {});
+        REQUIRE(status.find(expected) != status.npos);
+    };
+    check(CountryRegulations::PROTOCOL_RX_ADSLFLARM, "\"protocol\":\"FLARM + ADS-L\"");
+    check(CountryRegulations::PROTOCOL_RX_ADSLOGN, "\"protocol\":\"OGN + ADS-L\"");
+    check(CountryRegulations::PROTOCOL_FLARM, "\"protocol\":\"Flarm\"");
+}
+
+TEST_CASE("Both GFSK radios use the shared FLARM and ADS-L sync and capture length")
+{
+    Fixture f;
+    const auto &link = CountryRegulations::PROTOCOL_RX_ADSLFLARM;
+    const auto &rf = CountryRegulations::Europe_m;
+    const GATAS::RadioParameters profile{&link, &rf, rf.baseFrequency, 0};
+    TestSx1262 sx(f.bus, f.spi);
+    sx.configure(profile, false, 0);
+    REQUIRE_FALSE(sx.hasHalError());
+    REQUIRE(58 == sxCommand(0x8c).at(7));
+    f.radio.configure(profile, false, 0);
+    REQUIRE_FALSE(f.radio.hasHalError());
+    REQUIRE(std::vector<uint8_t>{2, 0x41, 0, 16, 8, 0, 0, 58, 0} == command(0x0241));
+    REQUIRE(std::vector<uint8_t>{2, 0x44, 0, 0, 0, 0, 0, 0, 0x56, 0x66, 0x90} == command(0x0244));
+}
+
 TEST_CASE("LR2021 configures the 1090 MHz OOK detector for the Mode S preamble")
 {
     Fixture f;

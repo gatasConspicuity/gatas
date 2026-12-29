@@ -132,6 +132,47 @@ TEST_CASE("getProtocolRxTimingsForZone - filters to only requested sources", "[C
     REQUIRE(result[0]->radioConfig.isRxProtocol(GATAS::ConspicuityProtocol::FLARM));
 }
 
+TEST_CASE("Combined FLARM and ADS-L reception is selected only when both are enabled")
+{
+    etl::array<GATAS::ProtocolConfig, 2> sources{{
+        {GATAS::ConspicuityProtocol::FLARM, GATAS::ProtocolMode::RX},
+        {GATAS::ConspicuityProtocol::ADSL_M_BAND, GATAS::ProtocolMode::RX}}};
+    auto timings = CountryRegulations::getProtocolRxTimingsForZone(CountryRegulations::Zone::ZONE1, sources);
+    REQUIRE(1 == timings.size());
+    REQUIRE(&CountryRegulations::EU_ADSLFLARM_RX == timings[0]);
+    REQUIRE(timings[0]->radioConfig.isRxProtocol(GATAS::ConspicuityProtocol::FLARM));
+    REQUIRE(timings[0]->radioConfig.isRxProtocol(GATAS::ConspicuityProtocol::ADSL_M_BAND));
+    sources[1].mode = GATAS::ProtocolMode::TX;
+    timings = CountryRegulations::getProtocolRxTimingsForZone(CountryRegulations::Zone::ZONE1, sources);
+    REQUIRE(1 == timings.size());
+    REQUIRE(GATAS::ConspicuityProtocol::FLARM == timings[0]->radioConfig.protocol());
+    sources[0].mode = GATAS::ProtocolMode::TX;
+    sources[1].mode = GATAS::ProtocolMode::RX;
+    timings = CountryRegulations::getProtocolRxTimingsForZone(CountryRegulations::Zone::ZONE1, sources);
+    REQUIRE(1 == timings.size());
+    REQUIRE(GATAS::ConspicuityProtocol::ADSL_M_BAND == timings[0]->radioConfig.protocol());
+}
+
+TEST_CASE("ADS-L combines with each enabled M-band protocol without removing single-protocol reception")
+{
+    etl::array<GATAS::ProtocolConfig, 3> sources{{
+        {GATAS::ConspicuityProtocol::FLARM, GATAS::ProtocolMode::RX},
+        {GATAS::ConspicuityProtocol::OGN, GATAS::ProtocolMode::RX},
+        {GATAS::ConspicuityProtocol::ADSL_M_BAND, GATAS::ProtocolMode::RX}}};
+    auto timings = CountryRegulations::getProtocolRxTimingsForZone(CountryRegulations::Zone::ZONE1, sources);
+    REQUIRE(2 == timings.size());
+    REQUIRE(&CountryRegulations::EU_ADSLFLARM_RX == timings[0]);
+    REQUIRE(&CountryRegulations::EU_ADSLOGN_RX == timings[1]);
+    sources[0].mode = GATAS::ProtocolMode::TX;
+    timings = CountryRegulations::getProtocolRxTimingsForZone(CountryRegulations::Zone::ZONE1, sources);
+    REQUIRE(1 == timings.size());
+    REQUIRE(&CountryRegulations::EU_ADSLOGN_RX == timings[0]);
+    sources[2].mode = GATAS::ProtocolMode::TX;
+    timings = CountryRegulations::getProtocolRxTimingsForZone(CountryRegulations::Zone::ZONE1, sources);
+    REQUIRE(1 == timings.size());
+    REQUIRE(GATAS::ConspicuityProtocol::OGN == timings[0]->radioConfig.protocol());
+}
+
 TEST_CASE("getProtocolRxTimingsForZone - wrong zone returns empty", "[CountryRegulations][rxZone]")
 {
     etl::array<GATAS::ProtocolConfig, 2> sources = {{

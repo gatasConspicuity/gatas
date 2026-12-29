@@ -266,6 +266,15 @@ void RadioTunerRx::assignProtocolsImpl(etl::span<const uint8_t> receiveBoost)
 
     const auto repeatCount = [receiveBoost](const CountryRegulations::ProtocolRxTimeSlot &timing) -> uint8_t
     {
+        if (timing.radioConfig.combinedRx == GATAS::CombinedRadioRx::AdslFlarm ||
+            timing.radioConfig.combinedRx == GATAS::CombinedRadioRx::AdslOgn)
+        {
+            const auto other = GATAS::radioProtocolIndex(timing.radioConfig.combinedRx == GATAS::CombinedRadioRx::AdslFlarm
+                                                             ? GATAS::ConspicuityProtocol::FLARM
+                                                             : GATAS::ConspicuityProtocol::OGN);
+            const auto adsl = GATAS::radioProtocolIndex(GATAS::ConspicuityProtocol::ADSL_M_BAND);
+            return etl::min<uint8_t>(etl::max(receiveBoost[other], receiveBoost[adsl]), 2) + 1;
+        }
         const auto index = GATAS::radioProtocolIndex(timing.radioConfig.protocol());
         return index < receiveBoost.size() ? etl::min<uint8_t>(receiveBoost[index], 2) + 1 : 1;
     };
@@ -277,8 +286,12 @@ void RadioTunerRx::assignProtocolsImpl(etl::span<const uint8_t> receiveBoost)
     };
     constexpr size_t maxTimings = decltype(availableTimings)::MAX_SIZE;
     etl::vector<Assignment, maxTimings> assignments;
+    bool hasCombinedFlarm = false;
+    bool hasCombinedOgn = false;
     for (size_t i = 0; i < availableTimings.size(); ++i)
     {
+        hasCombinedFlarm |= availableTimings[i]->radioConfig.combinedRx == GATAS::CombinedRadioRx::AdslFlarm;
+        hasCombinedOgn |= availableTimings[i]->radioConfig.combinedRx == GATAS::CombinedRadioRx::AdslOgn;
         const auto capability = availableTimings[i]->rfConfig.capability;
         const size_t compatibleRadios = etl::count_if(radioCtxList.begin(), radioCtxList.end(), [capability](const auto &ctx)
         {
@@ -289,24 +302,37 @@ void RadioTunerRx::assignProtocolsImpl(etl::span<const uint8_t> receiveBoost)
             assignments.push_back({i, compatibleRadios});
         }
     }
+    const bool reserveAdsb = radioCount >= 3 && hasCombinedFlarm && hasCombinedOgn;
 
     // Reserve airtime for the protocols with the fewest capable receivers first.
-    etl::insertion_sort(assignments.begin(), assignments.end(), [](const auto &a, const auto &b)
+    etl::insertion_sort(assignments.begin(), assignments.end(), [&availableTimings, reserveAdsb](const auto &a, const auto &b)
     {
+        const bool aAdsb = availableTimings[a.timingIndex]->radioConfig.protocol() == GATAS::ConspicuityProtocol::ADSB;
+        const bool bAdsb = availableTimings[b.timingIndex]->radioConfig.protocol() == GATAS::ConspicuityProtocol::ADSB;
+        if (reserveAdsb && aAdsb != bAdsb)
+        {
+            return aAdsb;
+        }
         return a.compatibleRadios < b.compatibleRadios;
     });
 
     etl::vector<uint8_t, maxTimings> owners(availableTimings.size(), UINT8_MAX);
     etl::array<uint32_t, GATAS_MAX_RADIOS> assignedAirtimeMs{};
+    etl::array<bool, GATAS_MAX_RADIOS> adsbRadio{};
     for (const auto &assignment : assignments)
     {
         const auto &timing = *availableTimings[assignment.timingIndex];
         size_t best = radioCount;
+        const bool unreservedAvailable = etl::any_of(radioCtxList.begin(), radioCtxList.end(), [&](const auto &ctx)
+        {
+            const size_t index = &ctx - radioCtxList.data();
+            return !adsbRadio[index] && ctx.radio.supportsRx(timing.rfConfig.capability);
+        });
         // Keep the rotating starting index to break ties between equally loaded radios.
         for (size_t offset = 0; offset < radioCount; ++offset)
         {
             const size_t candidate = (assignment.timingIndex + offset) % radioCount;
-            if (radioCtxList[candidate].radio.supportsRx(timing.rfConfig.capability) &&
+            if ((!unreservedAvailable || !adsbRadio[candidate]) && radioCtxList[candidate].radio.supportsRx(timing.rfConfig.capability) &&
                 (best == radioCount || assignedAirtimeMs[candidate] < assignedAirtimeMs[best]))
             {
                 best = candidate;
@@ -319,6 +345,10 @@ void RadioTunerRx::assignProtocolsImpl(etl::span<const uint8_t> receiveBoost)
             airtimeMs += slot.end - slot.start;
         }
         assignedAirtimeMs[best] += airtimeMs * repeatCount(timing);
+        if (reserveAdsb && timing.radioConfig.protocol() == GATAS::ConspicuityProtocol::ADSB)
+        {
+            adsbRadio[best] = true;
+        }
         owners[assignment.timingIndex] = radioCtxList[best].radioNo;
     }
 

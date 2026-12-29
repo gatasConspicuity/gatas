@@ -78,6 +78,93 @@ TEST_CASE("RX assigns mixed radios and fills gaps only with compatible profiles"
     REQUIRE(tuner.radioCtxList[0].protocolTimings.empty());
 }
 
+TEST_CASE("Combined FLARM and ADS-L scheduling respects traffic from either protocol")
+{
+    etl::message_bus<8> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    TestRadio radio(bus, 0, RadioCapability::Gfsk868, RadioCapability::Gfsk868);
+    RadioTunerRx tuner(bus, config, ownship);
+    tuner.radioCtxList.emplace_back(&tuner, radio);
+    tuner.currentZone.set(CountryRegulations::Zone::ZONE1);
+    tuner.configuredProtocols = {{ConspicuityProtocol::FLARM, ProtocolMode::RX},
+                                 {ConspicuityProtocol::ADSL_M_BAND, ProtocolMode::RX}};
+    etl::array<uint8_t, GATAS::RADIO_PROTOCOLS.size()> boost{};
+    for (const auto protocol : {ConspicuityProtocol::FLARM, ConspicuityProtocol::ADSL_M_BAND})
+    {
+        boost.fill(0);
+        boost[GATAS::radioProtocolIndex(protocol)] = 1;
+        tuner.assignProtocolsImpl(boost);
+        const auto &ctx = tuner.radioCtxList[0];
+        REQUIRE(2000 == ctx.maxTimeMs);
+        bool combined = false;
+        for (const auto &entry : ctx.protocolTimings)
+        {
+            if (entry.protocolTimeConfig)
+            {
+                REQUIRE(&CountryRegulations::EU_ADSLFLARM_RX == entry.protocolTimeConfig);
+                combined = true;
+            }
+        }
+        REQUIRE(combined);
+    }
+    etl::string<2048> status;
+    etl::string_stream stream(status);
+    tuner.getData(stream, "");
+    REQUIRE(status.find("\"ds\":\"FLARM + ADS-L\"") != status.npos);
+
+    const CountryRegulations::ProtocolRxTimeSlot combinedOgn{
+        CountryRegulations::Zone::ZONE1, CountryRegulations::Europe_m,
+        CountryRegulations::PROTOCOL_RX_ADSLOGN, etl::span(CountryRegulations::EU_OGNT)};
+    tuner.radioCtxList[0].clear();
+    tuner.radioCtxList[0].protocolTimings.push_back({&combinedOgn, CountryRegulations::Channel::CH00, 0, 200, 0});
+    tuner.radioCtxList[0].protocolTimings.push_back({nullptr, CountryRegulations::Channel::NOOP, 200, 400, 0});
+    status.clear();
+    tuner.getData(stream, "");
+    REQUIRE(status.find("\"ds\":\"OGN + ADS-L\"") != status.npos);
+    REQUIRE(status.find("\"ds\":\"NOOP\"") != status.npos);
+}
+
+TEST_CASE("Three radios retain ADS-B while scheduling both combined profiles and HDR")
+{
+    etl::message_bus<8> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    TestRadio sx0(bus, 0, RadioCapability::Gfsk868, RadioCapability::Gfsk868);
+    TestRadio lr(bus, 1, RadioCapability::Ook1090, RadioCapability::Gfsk868,
+                 static_cast<uint8_t>(RadioCapability::Gfsk868));
+    TestRadio sx1(bus, 2, RadioCapability::Gfsk868, RadioCapability::Gfsk868);
+    RadioTunerRx tuner(bus, config, ownship);
+    tuner.radioCtxList.emplace_back(&tuner, sx0);
+    tuner.radioCtxList.emplace_back(&tuner, lr);
+    tuner.radioCtxList.emplace_back(&tuner, sx1);
+    tuner.currentZone.set(CountryRegulations::Zone::ZONE1);
+    tuner.configuredProtocols = {{ConspicuityProtocol::FLARM, ProtocolMode::RX},
+                                 {ConspicuityProtocol::OGN, ProtocolMode::RX},
+                                 {ConspicuityProtocol::ADSL_M_BAND, ProtocolMode::RX},
+                                 {ConspicuityProtocol::ADSL_O_BAND_HDR, ProtocolMode::RX},
+                                 {ConspicuityProtocol::ADSB, ProtocolMode::RX}};
+    etl::array<uint8_t, GATAS::RADIO_PROTOCOLS.size()> boost{};
+    boost[GATAS::radioProtocolIndex(ConspicuityProtocol::OGN)] = 1;
+    tuner.assignProtocolsImpl(boost);
+    const auto &adsb = tuner.radioCtxList[1].protocolTimings;
+    REQUIRE(1 == adsb.size());
+    REQUIRE(&CountryRegulations::ADSB_RX_TIMESLOT == adsb[0].protocolTimeConfig);
+    bool flarm = false, ogn = false, hdr = false;
+    for (const size_t index : {size_t{0}, size_t{2}})
+    {
+        for (const auto &entry : tuner.radioCtxList[index].protocolTimings)
+        {
+            flarm |= entry.protocolTimeConfig == &CountryRegulations::EU_ADSLFLARM_RX;
+            ogn |= entry.protocolTimeConfig == &CountryRegulations::EU_ADSLOGN_RX;
+            hdr |= entry.protocolTimeConfig && entry.protocolTimeConfig->radioConfig.protocol() == ConspicuityProtocol::ADSL_O_BAND_HDR;
+        }
+    }
+    REQUIRE(flarm);
+    REQUIRE(ogn);
+    REQUIRE(hdr);
+}
+
 TEST_CASE("Three mixed radios can schedule RX and select the third radio for TX")
 {
     etl::message_bus<8> bus;
