@@ -501,10 +501,16 @@ namespace GATAS
 
         uint8_t rxLengthMultiple; // Required alignment of the received payload in bytes
         uint16_t ookPreamble;     // 16 raw chips for the OOK preamble detector
+        bool rxManchesterDecodedByTransceiver = false; // The radio returns decoded bytes and no per-bit error mask.
 
         constexpr uint16_t encodedPacketLength() const
         {
             return packetLength * (manchester ? 2 : 1);
+        }
+
+        constexpr uint16_t rxPacketLength() const
+        {
+            return packetLength * (manchester && !rxManchesterDecodedByTransceiver ? 2 : 1);
         }
 
         constexpr bool validRxLength(uint16_t length) const

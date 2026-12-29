@@ -980,7 +980,7 @@ namespace
         GATAS::RadioCapability::Ook1090};
     constexpr GATAS::LinkLayerConfig adsbLink{
         10, GATAS::ConspicuityProtocol::ADSB, true, 14, 0, 0, 0, {0},
-        GATAS::CombinedRadioRx::None, true, 1, 0x0285};
+        GATAS::CombinedRadioRx::None, true, 1, 0x0285, true};
     constexpr GATAS::RfConfig hdrRf{
         GATAS::Modulation::GFSK, 869'525'000, 200'000, 27, 234'300, 200'000, 50'000, 5,
         GATAS::RadioCapability::Gfsk868};
@@ -1007,6 +1007,13 @@ TEST_CASE("LR2021 applies board RX boost only for ADS-B")
 
     radio.configure(parameters, false, 0);
     REQUIRE_FALSE(radio.hasHalError());
+    CHECK(std::vector<uint8_t>{0x02, 0x01, 0, 0} == command(0x0201));
+
+    Fixture defaultFixture;
+    TestLr2021 defaultRadio(defaultFixture.bus, defaultFixture.config, 0, 0);
+    defaultRadio.attach(defaultFixture.spi, defaultFixture.queue);
+    defaultRadio.configure(adsb, false, 0);
+    REQUIRE_FALSE(defaultRadio.hasHalError());
     CHECK(std::vector<uint8_t>{0x02, 0x01, 0, 0} == command(0x0201));
 }
 
@@ -1055,9 +1062,8 @@ TEST_CASE("LR2021 drains complete OOK captures and leaves partial captures for t
     REQUIRE(0 == commandCount(0x020a));
     REQUIRE(std::vector<uint8_t>{2, 0x0c, 0xff, 0xff, 0xff} == command(0x020c));
     RadioTest::reset();
-    const std::vector<uint8_t> capture{0x95, 0xa6, 0x65, 0x55, 0x69, 0x59, 0x56, 0xa6,
-        0x66, 0x95, 0xa5, 0x5a, 0x95, 0x59, 0xa6, 0x69, 0x96, 0x55, 0xa5, 0x95,
-        0x99, 0xa5, 0x59, 0x95, 0x69, 0x5a, 0x99, 0x6a};
+    const std::vector<uint8_t> capture{0x8d, 0x89, 0x61, 0x8e, 0x58, 0xaf, 0x86,
+        0x92, 0xd6, 0xf0, 0x36, 0xe9, 0xb9, 0xb1};
     auto first = capture;
     SECTION("two valid captures")
     {
@@ -1066,8 +1072,8 @@ TEST_CASE("LR2021 drains complete OOK captures and leaves partial captures for t
     {
         first[1] = 0;
     }
-    lrReply({0, 28, 80, 80, 0, 0});
-    lrReply({0, 60}); // Two full captures and four bytes of the next one.
+    lrReply({0, 14, 80, 80, 0, 0});
+    lrReply({0, 32}); // Two full captures and four bytes of the next one.
     RadioTest::response.insert(RadioTest::response.end(), first.begin(), first.end());
     RadioTest::response.insert(RadioTest::response.end(), capture.begin(), capture.end());
     f.radio.receiveOOKPacket();
@@ -1079,7 +1085,7 @@ TEST_CASE("LR2021 drains complete OOK captures and leaves partial captures for t
     REQUIRE(RadioTest::response.size() == RadioTest::responseOffset);
 }
 
-TEST_CASE("LR2021 queues a full ADS-B FIFO burst with room for Manchester decoding")
+TEST_CASE("LR2021 queues a full ADS-B FIFO burst after hardware Manchester decoding")
 {
     Fixture f;
     f.config.values["Lr2021_0/modeS"] = 0;
@@ -1088,13 +1094,13 @@ TEST_CASE("LR2021 queues a full ADS-B FIFO burst with room for Manchester decodi
     f.radio.configure({&adsbLink, &rf, rf.baseFrequency, 0}, false, 0);
     f.radio.listen();
     RadioTest::reset();
-    lrReply({0, 28, 80, 80, 0, 0});
-    lrReply({1, 0}); // 256 bytes contain nine captures and four trailing bytes.
-    // Before the queue restores the consumed DF17 bits, the first decoded bytes are 0 through 8.
-    for (uint8_t low : {0x55, 0x56, 0x59, 0x5a, 0x65, 0x66, 0x69, 0x6a, 0x95})
+    lrReply({0, 14, 80, 80, 0, 0});
+    lrReply({0, 126}); // Nine decoded 14-byte captures.
+    // Before the queue restores the consumed DF17 bits, byte zero identifies each capture.
+    for (uint8_t frame = 0; frame < 9; ++frame)
     {
-        RadioTest::response.insert(RadioTest::response.end(), {0x55, low});
-        RadioTest::response.insert(RadioTest::response.end(), 26, 0x55);
+        RadioTest::response.push_back(frame);
+        RadioTest::response.insert(RadioTest::response.end(), 13, 0);
     }
     f.radio.receiveOOKPacket();
     REQUIRE_FALSE(f.radio.hasHalError());
@@ -1137,13 +1143,13 @@ TEST_CASE("RX frame queue counts a frame rejected when the queue is full")
     auto &pool = BaseModule::getGlobalPool();
     for (size_t i = 0; i <= GATAS::RX_FRAME_QUEUE_SIZE; ++i)
     {
-        auto data = static_cast<uint8_t *>(pool.alloc(28));
+        auto data = static_cast<uint8_t *>(pool.alloc(14));
         REQUIRE(data != nullptr);
         GATAS::DataFrame frame{.epochSeconds = 0,
                                .frequency = 1'090'000'000,
                                .config = &adsbLink,
                                .frame = {pool, data},
-                               .length = 28,
+                               .length = 14,
                                .rssidBm = -50};
         REQUIRE((i < GATAS::RX_FRAME_QUEUE_SIZE) == f.queue.push(etl::move(frame)));
     }
@@ -1174,6 +1180,7 @@ TEST_CASE("LR2021 programs OOK from the link settings independently of protocol"
     Fixture f;
     const auto &rf = adsbRf;
     auto link = adsbLink;
+    link.rxManchesterDecodedByTransceiver = false;
     link.configuredProtocol = GATAS::ConspicuityProtocol::OGN;
     link.packetLength = 7;
     link.ookPreamble = 0x1234;
@@ -1187,6 +1194,8 @@ TEST_CASE("LR2021 verifies the masked OOK write and restores the original byte a
 {
     Fixture f;
     const GATAS::RadioParameters profile{&adsbLink, &adsbRf, adsbRf.baseFrequency, 0};
+    f.config.values["Lr2021_0/ookGain"] = 0;
+    f.radio.on_receive(GATAS::ConfigUpdatedMsg{f.config, Lr2021::NAMES[0]});
     RadioTest::ookTiming = 0x65;
     RadioTest::ignoreTimingWrites = true;
     f.radio.configure(profile, false, 0);
@@ -1198,6 +1207,9 @@ TEST_CASE("LR2021 verifies the masked OOK write and restores the original byte a
     f.radio.configure(profile, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(RadioTest::ookTiming == 0x18);
+    REQUIRE(std::vector<uint8_t>{2, 0x1a, 13} == command(0x021a));
+    REQUIRE(command(0x0282).at(6) == 14);
+    REQUIRE(command(0x0282).at(7) == 0x09);
     f.radio.configure(parameters, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(RadioTest::ookTiming == 0x65);
@@ -1210,29 +1222,23 @@ TEST_CASE("LR2021 decodes queued DF11 and DF17 captures across a Mode S setting 
     f.radio.configure(profile, false, 0);
     f.radio.listen();
     RadioTest::reset();
-    lrReply({0, 28, 80, 80, 0, 0});
-    lrReply({0, 56});
+    lrReply({0, 14, 80, 80, 0, 0});
+    lrReply({0, 28});
 
-    // Two replies captured on the bench on 2026-12-15. Reconstruct the
-    // ideal raw chips independently of the production Manchester tables.
+    // Two replies captured on the bench on 2026-12-15, as returned by the
+    // LR2021 hardware Manchester decoder.
     constexpr uint8_t shortReply[]{0x5d, 0x89, 0x61, 0x8e, 0xa6, 0x06, 0xec};
     constexpr uint8_t longReply[]{0x8d, 0x89, 0x61, 0x8e, 0x58, 0xaf, 0x86,
                                   0x92, 0xd6, 0xf0, 0x36, 0xe9, 0xb9, 0xb1};
     const auto append = [](const auto &reply)
     {
-        for (auto byte : reply)
+        for (const auto byte : reply)
         {
-            uint16_t chips = 0;
-            for (int bit = 7; bit >= 0; --bit)
-            {
-                chips = (chips << 2) | ((byte >> bit) & 1 ? 2 : 1);
-            }
-            RadioTest::response.push_back(chips >> 8);
-            RadioTest::response.push_back(chips & 255);
+            RadioTest::response.push_back(byte);
         }
     };
     append(shortReply);
-    RadioTest::response.insert(RadioTest::response.end(), 14, 0); // invalid pairs past bit 56
+    RadioTest::response.insert(RadioTest::response.end(), 7, 0);
     append(longReply);
     f.radio.receiveOOKPacket();
     REQUIRE_FALSE(f.radio.hasHalError());
@@ -1245,17 +1251,14 @@ TEST_CASE("LR2021 decodes queued DF11 and DF17 captures across a Mode S setting 
     REQUIRE(std::vector<uint8_t>{2, 0x88, 0x02, 0x85, 13, 0, 0x20} == command(0x0288));
     f.radio.listen();
     RadioTest::reset();
-    lrReply({0, 28, 80, 80, 0, 0});
-    lrReply({0, 28});
-    const auto payloadStart = RadioTest::response.size();
-    append(longReply);
-    // The restricted detector consumes the first six chips of the payload.
-    for (size_t i = payloadStart; i + 1 < RadioTest::response.size(); ++i)
+    lrReply({0, 14, 80, 80, 0, 0});
+    lrReply({0, 14});
+    // The restricted detector consumes the first three decoded DF bits.
+    for (size_t i = 0; i < 14; ++i)
     {
-        RadioTest::response[i] = static_cast<uint8_t>((RadioTest::response[i] << 6) |
-                                                       (RadioTest::response[i + 1] >> 2));
+        RadioTest::response.push_back(static_cast<uint8_t>((longReply[i] << 3) |
+                                                           (i + 1 < 14 ? longReply[i + 1] >> 5 : 0)));
     }
-    RadioTest::response.back() <<= 6;
     f.radio.receiveOOKPacket();
     REQUIRE_FALSE(f.radio.hasHalError());
 
@@ -1269,7 +1272,7 @@ TEST_CASE("LR2021 decodes queued DF11 and DF17 captures across a Mode S setting 
             REQUIRE(msg.lengthBytes == 14);
             REQUIRE(msg.df17PrefixRestored == (count == 2));
             REQUIRE(msg.errorSpan()[0] == 0);
-            REQUIRE(msg.errorSpan()[13] == (count ? 0 : 255));
+            REQUIRE(msg.errorSpan()[13] == 0);
             etl::copy_n(msg.frame.get(), 14, frames[count++]);
         }
         void on_receive_unknown(const etl::imessage &) {}

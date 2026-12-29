@@ -153,7 +153,7 @@ bool Lr2021::initializeRadio()
 uint8_t Lr2021::readOokGain(const Configuration &config, etl::string_view name)
 {
     const int32_t gain = config.valueByPath(LR20XX_RADIO_COMMON_GAIN_STEP_G13, name, "ookGain");
-    if (gain < LR20XX_RADIO_COMMON_GAIN_STEP_AUTO || gain > LR20XX_RADIO_COMMON_GAIN_STEP_G13)
+    if (gain <= LR20XX_RADIO_COMMON_GAIN_STEP_AUTO || gain > LR20XX_RADIO_COMMON_GAIN_STEP_G13)
     {
         return LR20XX_RADIO_COMMON_GAIN_STEP_G13;
     }
@@ -210,7 +210,7 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
     {
         return;
     }
-    if (ookBoost != 0)
+    if (ook || ookBoost != 0)
     {
         const auto boost = ook ? static_cast<lr20xx_radio_common_rx_path_boost_mode_t>(ookBoost)
                                : LR20XX_RADIO_COMMON_RX_PATH_BOOST_MODE_NONE;
@@ -356,7 +356,8 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
             }
             previousOokTiming = static_cast<uint8_t>(timing);
         }
-        // Keep raw OOK chips for software Manchester decoding.
+        // ADS-B payload bytes are decoded by the LR2021; other OOK protocols
+        // retain their raw capture for the RX queue's software decoder.
         const auto &config = *parameters.config;
         lr20xx_radio_fsk_common_bw_t bandwidth{};
         if (!check(lr20xx_radio_fsk_get_rx_bandwidth(parameters.frequency->channelBandwidth, &bandwidth)))
@@ -368,7 +369,8 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
             bandwidth, LR20XX_RADIO_OOK_MAG_DEPTH_FULL};
         const lr20xx_radio_ook_pkt_params_t packet{
             16, LR20XX_RADIO_OOK_ADDRESS_FILTERING_DISABLED, LR20XX_RADIO_OOK_HEADER_IMPLICIT,
-            static_cast<uint8_t>(config.encodedPacketLength()), LR20XX_RADIO_OOK_CRC_OFF, LR20XX_RADIO_OOK_ENCODING_OFF};
+            static_cast<uint8_t>(config.rxPacketLength()), LR20XX_RADIO_OOK_CRC_OFF,
+            config.rxManchesterDecodedByTransceiver ? LR20XX_RADIO_OOK_ENCODING_MANCHESTER_INV : LR20XX_RADIO_OOK_ENCODING_OFF};
         // DF17 filtering uses the first 14 preamble chips as a detector and the
         // remaining two chips plus the first three DF bits as a raw sync word.
         const uint8_t df17Sync[4] = {0, 0, 0, 0x25};
@@ -378,6 +380,8 @@ void Lr2021::configureRadio(const GATAS::RadioParameters &parameters, RadioDirec
         if (!check(lr20xx_radio_common_set_pkt_type(this, LR20XX_RADIO_COMMON_PKT_TYPE_OOK)) ||
             !check(lr20xx_radio_ook_set_modulation_params(this, &modulation)) ||
             !check(lr20xx_radio_ook_set_packet_params(this, &packet)) ||
+            // Undocumented BitClearing
+            !check(lr20xx_regmem_write_regmem32_mask(this, 0xF30844, 0x01000000, 0)) ||
             !check(lr20xx_radio_ook_set_syncword(this, df17Detector ? df17Sync : config.syncWord.data(),
                                                 df17Detector ? 8 : config.syncLength, LR20XX_RADIO_OOK_SYNCWORD_MSBF)) ||
             !check(lr20xx_radio_ook_set_rx_detector(this, &detector)) ||
@@ -641,7 +645,7 @@ void Lr2021::receiveOOKPacket()
     lr20xx_radio_ook_packet_status_t packet{};
     if (check(lr20xx_radio_ook_get_packet_status(this, &packet)))
     {
-        receivePacket(lastRadioParameters.config->encodedPacketLength(), packet.rssi_avg_in_dbm);
+        receivePacket(lastRadioParameters.config->rxPacketLength(), packet.rssi_avg_in_dbm);
     }
 }
 

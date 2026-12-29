@@ -74,7 +74,8 @@ void RxDataFrameQueue::radioQueueTask(void *arg)
         statistics.totalQueued += 1;
         if (rxFrame.config->manchester)
         {
-            size_t byteLength = rxFrame.length >> 1;
+            const bool decodedByTransceiver = rxFrame.config->rxManchesterDecodedByTransceiver;
+            const size_t byteLength = decodedByTransceiver ? rxFrame.length : rxFrame.length >> 1;
             if (auto errorFrame = static_cast<uint8_t *>(getGlobalPool().alloc(byteLength)))
             {
                 auto msg = GATAS::RadioRxManchesterMsg{
@@ -87,13 +88,23 @@ void RxDataFrameQueue::radioQueueTask(void *arg)
                     rxFrame.config->protocol(),
                     rxFrame.rssidBm};
 
-                manchesterDecodeInline(msg.frame.get(), msg.error.get(), rxFrame.length);
-
-                if (rxFrame.config->invertManchesterDecodedBits)
+                if (decodedByTransceiver)
                 {
                     for (size_t i = 0; i < byteLength; ++i)
                     {
-                        msg.frame.get()[i] = static_cast<uint8_t>(~msg.frame.get()[i]);
+                        msg.error.get()[i] = 0;
+                    }
+                }
+                else
+                {
+                    manchesterDecodeInline(msg.frame.get(), msg.error.get(), rxFrame.length);
+
+                    if (rxFrame.config->invertManchesterDecodedBits)
+                    {
+                        for (size_t i = 0; i < byteLength; ++i)
+                        {
+                            msg.frame.get()[i] = static_cast<uint8_t>(~msg.frame.get()[i]);
+                        }
                     }
                 }
 
