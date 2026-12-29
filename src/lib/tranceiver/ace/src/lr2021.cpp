@@ -153,7 +153,7 @@ bool Lr2021::initializeRadio()
 uint8_t Lr2021::readOokGain(const Configuration &config, etl::string_view name)
 {
     const int32_t gain = config.valueByPath(LR20XX_RADIO_COMMON_GAIN_STEP_G13, name, "ookGain");
-    if (gain <= LR20XX_RADIO_COMMON_GAIN_STEP_AUTO || gain > LR20XX_RADIO_COMMON_GAIN_STEP_G13)
+    if (gain < LR20XX_RADIO_COMMON_GAIN_STEP_AUTO || gain > LR20XX_RADIO_COMMON_GAIN_STEP_G13)
     {
         return LR20XX_RADIO_COMMON_GAIN_STEP_G13;
     }

@@ -1207,7 +1207,7 @@ TEST_CASE("LR2021 verifies the masked OOK write and restores the original byte a
     f.radio.configure(profile, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
     REQUIRE(RadioTest::ookTiming == 0x18);
-    REQUIRE(std::vector<uint8_t>{2, 0x1a, 13} == command(0x021a));
+    REQUIRE(std::vector<uint8_t>{2, 0x1a, 0} == command(0x021a));
     REQUIRE(command(0x0282).at(6) == 14);
     REQUIRE(command(0x0282).at(7) == 0x09);
     f.radio.configure(parameters, false, 0);
