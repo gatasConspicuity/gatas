@@ -922,7 +922,8 @@ class TransceiverConfig extends ModuleConfig {
             ${this.radioCapabilities?.includes("Ook1090") ? "" : "hidden"}>
             <label>
               <input type="checkbox" ref="modeS" checked />
-              Receive additional Mode S replies
+              Capture additional Mode S replies
+              <small><br />Broadens the radio filter beyond ADS-B position frames. This can provide extra Mode S data, such as altitude replies for your own ICAO, but may also admit more noise and increase decoder workload.</small>
             </label>
             <label>
               <input type="checkbox" ref="fixedGain" checked
