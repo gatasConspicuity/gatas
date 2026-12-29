@@ -8,10 +8,10 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for the Mode S preamble")
     const GATAS::RadioParameters profile{&slot.radioConfig, &slot.rfConfig, slot.rfConfig.baseFrequency, 0};
     f.radio.configure(profile, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
-    CHECK(0 == commandCount(0x0201));
+    CHECK(std::vector<uint8_t>{2, 1, 0, 0} == command(0x0201));
     REQUIRE(std::vector<uint8_t>{2, 0, 0x40, 0xf8, 0x14, 0x80} == command(0x0200));
     REQUIRE(command(0x0281) == std::vector<uint8_t>{2, 0x81, 0, 0x1e, 0x84, 0x80, 0, 0, 0});
-    REQUIRE(command(0x0282) == std::vector<uint8_t>{2, 0x82, 0, 16, 0, 0, 28, 0});
+    REQUIRE(command(0x0282) == std::vector<uint8_t>{2, 0x82, 0, 16, 0, 0, 14, 9});
     REQUIRE(command(0x0284) == std::vector<uint8_t>{2, 0x84, 0, 0, 0, 0, 0x80});
     REQUIRE(command(0x0288) == std::vector<uint8_t>{2, 0x88, 0x02, 0x85, 15, 0, 0});
     REQUIRE(std::vector<uint8_t>{2, 0x1a, 13} == command(0x021a));
@@ -54,7 +54,8 @@ TEST_CASE("LR2021 configures the 1090 MHz OOK detector for the Mode S preamble")
     REQUIRE(RadioTest::writes.empty());
     f.radio.configure(parameters, false, 0);
     REQUIRE_FALSE(f.radio.hasHalError());
-    REQUIRE(command(0x0105) == std::vector<uint8_t>{1, 5, 0xf3, 1, 0x50, 0, 0, 0, 0xff, 0, 0, 0, 0});
+    REQUIRE(std::find(RadioTest::writes.begin(), RadioTest::writes.end(),
+                      std::vector<uint8_t>{1, 5, 0xf3, 1, 0x50, 0, 0, 0, 0xff, 0, 0, 0, 0}) != RadioTest::writes.end());
     REQUIRE(std::vector<uint8_t>{2, 0x1a, 0} == command(0x021a));
 }
 

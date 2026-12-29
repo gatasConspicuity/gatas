@@ -929,6 +929,7 @@ class TransceiverConfig extends ModuleConfig {
               <input type="checkbox" ref="fixedGain" checked
                 onchange=${() => { this.$refs.ookGain.disabled = !this.$refs.fixedGain.checked; }} />
               Fixed ADS-B gain (clear for automatic)
+              <small><br />Leave cleared for automatic gain in changing conditions. Use fixed gain only when tuning a stable setup; adjust the gain step gradually and compare valid frames with CRC errors and dropped frames, since too much gain can amplify noise.</small>
             </label>
             <label>
               ADS-B gain step (1–13)
