@@ -115,25 +115,45 @@ table {
 
 .device-identity {
   display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.85rem;
+}
+
+.device-identity button {
+  width: auto;
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.85rem;
+}
+
+.device-id-value {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 0.85rem;
-  padding: 0.65rem 0.85rem;
-  border: 1px solid var(--gatas-border);
-  border-radius: var(--pico-border-radius);
-  background: var(--gatas-surface);
-  color: var(--pico-muted-color);
-  font-size: 0.82rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
-.device-identity strong {
+.device-id-value strong {
+  min-width: 0;
   overflow-wrap: anywhere;
   color: var(--pico-color);
-  font-size: 0.9rem;
-  text-align: right;
+  font-family: monospace;
+  font-size: clamp(2rem, 8vw, 3.5rem);
+  letter-spacing: 0.05em;
+  user-select: text;
+}
+
+.device-id-value button {
+  width: auto;
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.device-id-message {
+  min-height: 1.5em;
+  margin: 0.5rem 0 0;
+  color: var(--pico-muted-color);
+  font-size: 0.875rem;
 }
 
 .app-header {

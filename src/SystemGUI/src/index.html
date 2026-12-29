@@ -16,6 +16,7 @@
   <script type="module">
     import { El } from "@frameable/el";
     import store from "./components/store";
+    import { copyText } from "./components/clipboard.mjs";
     import "./components/menu";
     import "./components/session";
     import "./components/modules";
@@ -25,6 +26,21 @@
 
     class GaTasMain extends El {
       created() {
+        this.state = this.$observable({ showDeviceId: false, copyMessage: "" });
+        this._onDeviceIdKeyDown = (event) => {
+          if (!this.state.showDeviceId) return;
+          if (event.key === "Escape") {
+            this._closeDeviceId();
+          } else if (event.key === "Tab") {
+            const buttons = [...this.shadowRoot.querySelectorAll("#device-id-copy:not(:disabled), #device-id-close")];
+            const active = this.shadowRoot.activeElement;
+            if (buttons.length && (!buttons.includes(active) || (event.shiftKey && active === buttons[0]) || (!event.shiftKey && active === buttons[buttons.length - 1]))) {
+              event.preventDefault();
+              buttons[event.shiftKey ? buttons.length - 1 : 0].focus();
+            }
+          }
+        };
+        window.addEventListener("keydown", this._onDeviceIdKeyDown);
         this.pages = ["session", "modules", "status", "actions", "configuration"];
         this._syncPageFromLocation = () => {
           const requestedPage = window.location.hash.slice(1).split("/")[0];
@@ -39,6 +55,32 @@
 
       unmounted() {
         window.removeEventListener("hashchange", this._syncPageFromLocation);
+        window.removeEventListener("keydown", this._onDeviceIdKeyDown);
+      }
+
+      async _showDeviceId() {
+        this.state.copyMessage = "";
+        this.state.showDeviceId = true;
+        await this.$nextTick();
+        this.shadowRoot.querySelector("#device-id-close")?.focus();
+      }
+
+      async _closeDeviceId() {
+        this.state.showDeviceId = false;
+        this.state.copyMessage = "";
+        await this.$nextTick();
+        this.shadowRoot.querySelector("#device-id-button")?.focus();
+      }
+
+      async _copyDeviceId() {
+        try {
+          await copyText(store.state.gatasId);
+          this.state.copyMessage = "Device ID copied.";
+        } catch {
+          this.state.copyMessage = "Could not copy. Select the Device ID to copy it.";
+        }
+        await this.$nextTick();
+        this.shadowRoot.querySelector("#device-id-copy")?.focus();
       }
 
       render(html) {
@@ -71,11 +113,28 @@
             <main-menu></main-menu>
             <main id="main-content" class="app-content">
               <div class="device-identity">
-                <span>Device ID</span>
-                <strong>${store.state.gatasId || "—"}</strong>
+                <button id="device-id-button" type="button" class="secondary outline" onclick=${() => this._showDeviceId()}>Device ID</button>
               </div>
               ${pageContent}
             </main>
+            ${this.state.showDeviceId ? html`
+              <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="device-id-title">
+                <div class="app-modal__surface">
+                  <article>
+                    <header><h2 id="device-id-title">Device ID</h2></header>
+                    <div class="app-modal__body">
+                      <div class="device-id-value">
+                        <strong>${store.state.gatasId || "—"}</strong>
+                        <button id="device-id-copy" type="button" class="secondary" onclick=${() => this._copyDeviceId()} ${store.state.gatasId ? "" : "disabled"}>Copy</button>
+                      </div>
+                      <p class="device-id-message" role="status">${this.state.copyMessage}</p>
+                    </div>
+                    <footer class="app-modal__actions app-modal__actions--single">
+                      <button id="device-id-close" type="button" class="secondary" onclick=${() => this._closeDeviceId()}>Close</button>
+                    </footer>
+                  </article>
+                </div>
+              </div>` : ""}
           </div>
         `;
       }
