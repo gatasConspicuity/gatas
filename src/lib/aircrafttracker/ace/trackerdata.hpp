@@ -171,7 +171,7 @@ private:
 
 public:
     TrackerData()
-        : adaptiveRadius(75000),
+        : adaptiveRadius(GATAS::ADAPTIVE_RADIUS_MAX * 0.75),
 #if GATAS_DDB
           ddbLookupsEnabledFlag(false),
 #endif
