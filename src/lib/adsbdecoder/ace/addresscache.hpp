@@ -1,97 +1,66 @@
 #pragma once
 
-#include "iaddresscache.hpp"
-
-#include "ace/coreutils.hpp"
+#include <cstdint>
+#include <cstddef>
 #include "ace/constants.hpp"
-#include "ace/models.hpp"
-
+#include "ace/coreutils.hpp"
 #include "etl/flat_set.h"
 
-template <size_t SIZE, int32_t EVICT_TIME_US>
-class AddressCache : public IAddressCache
+// Fixed-capacity cache of aircraft temporarily rejected by the position filters.
+template <size_t SIZE>
+class AddressCache
 {
-private:
-    // 80% means that when the cache is full, eviction will happen till the cache is 80% full
-    static constexpr int32_t CLEAR_UP_SIZE = (SIZE * 90) / 100;
-    static constexpr int32_t EVICT_STEP_US = 5'000'000;
-
-    struct CacheEntry
+    struct Entry
     {
         GATAS::AircraftAddress icao;
-        uint32_t lastSeen;
-
-        CacheEntry() = delete;
-
-        CacheEntry(GATAS::AircraftAddress icao_, uint32_t lastSeen_)
-            : icao(icao_), lastSeen(lastSeen_) {}
+        uint32_t expiresUs;
     };
 
-    struct CacheEntryLess
+    struct Less
     {
-        constexpr bool operator()(const CacheEntry &lhs, const CacheEntry &rhs) const
-        {
-            return lhs.icao < rhs.icao;
-        }
+        bool operator()(const Entry &a, const Entry &b) const { return a.icao < b.icao; }
     };
 
-    etl::flat_set<CacheEntry, SIZE, CacheEntryLess> cache;
+    etl::flat_set<Entry, SIZE, Less> cache;
 
 public:
-    void clear()
-    {
-        cache.clear();
-    }
+    void clear() { cache.clear(); }
+    size_t size() const { return cache.size(); }
 
-    size_t size() const
+    bool contains(GATAS::AircraftAddress icao, uint32_t nowUs)
     {
-        return cache.size();
-    }
-
-    /**
-     * Return true while the entry is inside its fixed ignore interval.
-     */
-    bool contains(uint32_t icao, uint32_t usTime)
-    {
-        auto it = cache.find(CacheEntry{icao, usTime});
+        auto it = cache.find(Entry{icao, 0});
         if (it == cache.end())
         {
             return false;
         }
-
-        if (CoreUtils::usToReferenceRaw(it->lastSeen, usTime) <= -EVICT_TIME_US)
+        if (CoreUtils::isUsReachedRaw(it->expiresUs, nowUs))
         {
             cache.erase(it);
             return false;
         }
-
         return true;
     }
 
-    bool insert(uint32_t address, uint32_t usTime)
+    bool insert(GATAS::AircraftAddress icao, uint32_t nowUs, uint32_t durationUs)
     {
+        if (durationUs == 0)
+        {
+            return true;
+        }
         if (cache.full())
         {
             return false;
         }
-        cache.insert(CacheEntry{address, usTime});
-
+        cache.insert(Entry{icao, nowUs + durationUs});
         return true;
     }
 
-    /**
-     * This method remove all older entries trying to find entries on a best efford.
-     * It assumes that there is some form of distribution of airplanes coming in.
-     * 100 planes per second in a cache of 100 is never going to work nice
-     * THis could be done better to only evict olders entries.
-     */
-    void evictOldEntries(uint32_t usTime)
+    void evictOldEntries(uint32_t nowUs)
     {
-        constexpr int32_t EVICT_TIME_MINIMUM = 2'000'000;
-
         for (auto it = cache.begin(); it != cache.end();)
         {
-            if (CoreUtils::usToReferenceRaw(it->lastSeen, usTime) <= -EVICT_TIME_US)
+            if (CoreUtils::isUsReachedRaw(it->expiresUs, nowUs))
             {
                 it = cache.erase(it);
             }
@@ -99,25 +68,6 @@ public:
             {
                 ++it;
             }
-        }
-
-        // Always ensure there is room for new cache entries be reducing evictTime untill there is room again
-        auto evictTime = EVICT_TIME_US;
-        while ((cache.size() > CLEAR_UP_SIZE) && evictTime > EVICT_TIME_MINIMUM)
-        {
-            for (auto it = cache.begin(); it != cache.end();)
-            {
-                if (CoreUtils::usToReferenceRaw(it->lastSeen, usTime) < -evictTime)
-                {
-                    it = cache.erase(it);
-                }
-                else
-                {
-                    ++it;
-                }
-            }
-
-            evictTime -= EVICT_STEP_US;
         }
     }
 };

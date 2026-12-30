@@ -431,7 +431,7 @@ customElements.define("wifiservice-config", WifiServiceConfig);
 
 class ADSBDecoderConfig extends ModuleConfig {
   created() {
-    this.filterAltitudes = [0, 500, 1000, 1500, 2000, 2500, 3000, 5000, 10000, 15000, 50000];
+    this.filterAltitudes = [3000, 4000, 5000, 7500, 10000, 15000, 25000, 50000, 100000, 150000];
     this._initForm(store.getModuleData("ADSBDecoder"));
   }
 
@@ -458,14 +458,15 @@ class ADSBDecoderConfig extends ModuleConfig {
   }
 
   _setFormData(data) {
-    this.$refs[`filterAbove${data.filterAbove}`].selected = true;
-    this.$refs[`filterBelow${data.filterBelow}`].selected = true;
+    const selectAltitude = (metres) => this.filterAltitudes.find((feet) => Math.ceil(feet * 0.3048) >= metres) ?? this.filterAltitudes.at(-1);
+    this.$refs.filterAbove.value = selectAltitude(data.filterAbove);
+    this.$refs.filterBelow.value = selectAltitude(data.filterBelow);
   }
 
   _getFormData() {
     return {
-      filterAbove: this.$refs.filterAbove.value,
-      filterBelow: this.$refs.filterBelow.value,
+      filterAbove: Math.ceil(Number(this.$refs.filterAbove.value) * 0.3048),
+      filterBelow: Math.ceil(Number(this.$refs.filterBelow.value) * 0.3048),
     };
   }
 
@@ -478,18 +479,18 @@ class ADSBDecoderConfig extends ModuleConfig {
       <form ref="form" autocomplete="off" novalidate="novalidate">
         <div class="page-section app-grid app-grid--2">
           <label for="filterAbove">
-            filterAbove:
+            Above (ft):
             <select ref="filterAbove" required>
-              ${this.filterAltitudes.map((item) => html` <option ref="filterAbove${item}">${item}</option>`)}
+              ${this.filterAltitudes.map((feet) => html`<option value="${feet}">${feet}</option>`)}
             </select>
-            <small><br />Removes all traffic more than ${this.state.data.filterAbove}ft above your own altitude</small>
+            <small><br />Removes traffic above this height relative to your own altitude.</small>
           </label>
           <label for="filterBelow">
-            filterBelow:
+            Below (ft):
             <select ref="filterBelow" required>
-              ${this.filterAltitudes.map((item) => html` <option ref="filterBelow${item}">${item}</option>`)}
+              ${this.filterAltitudes.map((feet) => html`<option value="${feet}">${feet}</option>`)}
             </select>
-            <small><br />Removes all traffic more than ${this.state.data.filterBelow}ft below your own altitude</small>
+            <small><br />Removes traffic below this height relative to your own altitude.</small>
           </label>
         </div>
         <br />

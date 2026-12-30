@@ -7,6 +7,10 @@ updates. When Mode S classification is enabled, it can use locally received DF4 
 configured ICAO address and a fresh ownship fix to update the `ADSBOwnship`
 offset. The [scheduled LR2021 detector](lr2021.md#compatibility-and-validation) currently filters out those formats. Selected altimeter settings are diagnostic.
 
+On `Every5SecMsg` from Idle, ADSBDecoder removes expired ignore-cache entries.
+An incoming frame can also trigger reconsideration once its entry expires.
+The decoder then uses the current adaptive radius.
+
 Local ADS-B positions can carry a Type 19 pressure altitude offset in metres.
 AircraftTracker scans live ADS-B tracks on `Every30SecMsg`, using its current
 radius and a vertical limit of 3,000 ft. It picks the two closest qualifying
@@ -140,7 +144,6 @@ rectangle "Infrastructure" {
 [GpsDecoder] --> [Flarm2024] : OwnshipPositionMsg
 [GpsDecoder] --> [ADSLAce] : OwnshipPositionMsg
 [GpsDecoder] --> [FanetAce] : OwnshipPositionMsg
-[GpsDecoder] --> [ADSBDecoder] : OwnshipPositionMsg
 [GpsDecoder] --> [AircraftTracker] : OwnshipPositionMsg
 [GpsDecoder] --> [RadioTunerRx] : OwnshipPositionMsg
 [GpsDecoder] --> [RadioTunerTx] : OwnshipPositionMsg
@@ -229,7 +232,6 @@ package "Consumers" {
 [GpsDecoder] --> [Flarm2024] : OwnshipPositionMsg
 [GpsDecoder] --> [ADSLAce] : OwnshipPositionMsg\nGpsStatsMsg
 [GpsDecoder] --> [FanetAce] : OwnshipPositionMsg
-[GpsDecoder] --> [ADSBDecoder] : OwnshipPositionMsg
 [GpsDecoder] --> [AircraftTracker] : OwnshipPositionMsg
 [GpsDecoder] --> [RadioTunerRx] : OwnshipPositionMsg
 [GpsDecoder] --> [RadioTunerTx] : OwnshipPositionMsg

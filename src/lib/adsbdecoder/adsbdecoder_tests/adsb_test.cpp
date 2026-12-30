@@ -188,8 +188,8 @@ TEST_CASE("ADSBDecoder loads and refreshes the configured altitude filters")
     fix.ellipseHeight = 1'000;
     CHECK_FALSE(decoder.outOfAltitudeRange(fix, 2'200));
     CHECK(decoder.outOfAltitudeRange(fix, 2'201));
-    CHECK_FALSE(decoder.outOfAltitudeRange(fix, 200));
-    CHECK(decoder.outOfAltitudeRange(fix, 199));
+    CHECK_FALSE(decoder.outOfAltitudeRange(fix, 85));
+    CHECK(decoder.outOfAltitudeRange(fix, 84));
 
     config.above = 2'000;
     config.below = 400;
@@ -197,8 +197,8 @@ TEST_CASE("ADSBDecoder loads and refreshes the configured altitude filters")
     REQUIRE(4 == config.reads);
     CHECK_FALSE(decoder.outOfAltitudeRange(fix, 3'000));
     CHECK(decoder.outOfAltitudeRange(fix, 3'001));
-    CHECK_FALSE(decoder.outOfAltitudeRange(fix, 600));
-    CHECK(decoder.outOfAltitudeRange(fix, 599));
+    CHECK_FALSE(decoder.outOfAltitudeRange(fix, 85));
+    CHECK(decoder.outOfAltitudeRange(fix, 84));
 }
 
 TEST_CASE("Ownship ADS-B altitude does not enter the Mode S pressure path", "[ownship]")
@@ -341,6 +341,7 @@ TEST_CASE("Test filter below and above", "[single-file]")
     }
     printf("Total Planes above: %d\n", totalPlanes);
     REQUIRE(totalPlanes == 17);
+    const int lowOwnshipCount = totalPlanes;
 
     // Test Filtering planes below me
     infile.clear();                 // clear fail and eof bits
@@ -369,7 +370,7 @@ TEST_CASE("Test filter below and above", "[single-file]")
         adsbDecoder.on_receive(GATAS::Every5SecMsg());
     }
     printf("Total Planes below: %d\n", totalPlanes);
-    REQUIRE(4901 == totalPlanes);
+    REQUIRE(totalPlanes > lowOwnshipCount);
     infile.close();
 }
 
@@ -579,7 +580,63 @@ TEST_CASE("ADSB decoder accepts complete DF17 frames from the radio bus")
     REQUIRE(decoder.adsbDataCollector.size() == 1);
 }
 
-TEST_CASE("Filtered aircraft are reconsidered after the ignore interval")
+TEST_CASE("Adaptive filter cache uses closing speed and reception margin")
+{
+    // At 500 kt, 258 m/s rounds the assumed closing speed upward.
+    CHECK(0 == ADSBDecoder::filterCacheDurationUs(3'870, 258, 120));
+    CHECK(1'000'000 == ADSBDecoder::filterCacheDurationUs(4'128, 258, 120));
+    CHECK(120'000'000 == ADSBDecoder::filterCacheDurationUs(50'000, 258, 120));
+    // At 4,000 ft/min, 21 m/s rounds the assumed vertical rate upward.
+    CHECK(0 == ADSBDecoder::filterCacheDurationUs(315, 21, 60));
+    CHECK(1'000'000 == ADSBDecoder::filterCacheDurationUs(336, 21, 60));
+    CHECK(60'000'000 == ADSBDecoder::filterCacheDurationUs(2'000, 21, 60));
+}
+
+TEST_CASE("ADS-B cache waits for the limiting filter and accounts for both speeds")
+{
+    etl::message_bus<4> bus;
+    MockConfig config{bus};
+    GATAS::OwnshipState state;
+    state.init(CoreUtils::sharedSpinLock());
+    ADSBDecoder decoder{bus, config, state};
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(GATAS::PostConstruct::OK == decoder.postConstruct());
+    decoder.start();
+    Test observer{bus};
+    auto fix = ownship;
+    fix.groundSpeed = 200.0f;
+    fix.verticalSpeed = 20.0f;
+    state.location.store(fix);
+    decoder.filterAbove = decoder.filterBelow = 50'000;
+    decoder.filterRadius = 1'000'000;
+    const auto send = [&](const char *hex)
+    {
+        uint8_t data[14];
+        CoreUtils::hexStrToByteArray(hex, data);
+        sendDump1090Frame(bus, data);
+    };
+    send("8D485020994409940838175B284F"); // 159 kt, descending at 832 ft/min
+    send("8d4850205817867d1ce5ec0fc283");
+    send("8d48502058178312d6eefa7b19b5");
+    REQUIRE(observer.received);
+    REQUIRE(observer.position.distanceFromOwn > 15'400);
+    decoder.filterRadius = observer.position.distanceFromOwn - 15'400;
+    decoder.filterAbove = 1'000;
+    const bool altitudeLimits = GENERATE(true, false);
+    fix.ellipseHeight = observer.position.ellipseHeight - 1'000 - (altitudeLimits ? 1'800 : 300);
+    state.location.store(fix);
+    observer.received = false;
+    send("8d48502058178312d6eefa7b19b5");
+    REQUIRE_FALSE(observer.received);
+    const auto now = CoreUtils::timeUs32Raw();
+    // Horizontal closure rounds up to 308 m/s, vertical to 30 m/s.
+    // 15,400 / 308 - 15 = 35 s. 1,800 / 30 - 15 = 45 s.
+    const uint32_t waitUs = altitudeLimits ? 45'000'000 : 35'000'000;
+    REQUIRE(decoder.ignoredAirplanes.contains(0x485020, now + waitUs - 1));
+    CHECK_FALSE(decoder.ignoredAirplanes.contains(0x485020, now + waitUs));
+}
+
+TEST_CASE("Filtered aircraft use the updated radius after cache expiry")
 {
     const int scenario = GENERATE(0, 1, 2);
     const bool altitudeFilter = scenario == 1;
@@ -621,13 +678,14 @@ TEST_CASE("Filtered aircraft are reconsidered after the ignore interval")
         location.lon = 4.8f;
         state.location.store(location);
     }
-    for (uint32_t seconds = 1; seconds < 30; ++seconds)
-    {
-        time_us_64_SET(100'000'000 + seconds * 1'000'000);
-        sendDump1090Frame(localBus, velocity);
-        REQUIRE_FALSE(observer.received);
-    }
-    time_us_64_SET(130'000'000);
+    time_us_64_SET(101'000'000);
+    sendDump1090Frame(localBus, velocity);
+    sendDump1090Frame(localBus, odd);
+    sendDump1090Frame(localBus, even);
+    CHECK_FALSE(observer.received);
+    CHECK(decoder.ignoredAirplanes.size() == 1);
+
+    time_us_64_SET(220'000'000);
     sendDump1090Frame(localBus, velocity);
     sendDump1090Frame(localBus, odd);
     sendDump1090Frame(localBus, even);

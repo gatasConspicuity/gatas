@@ -81,7 +81,7 @@ private:
 
     void modeSData(etl::string_stream &stream) const;
 
-    AddressCache<MAX_ADDRESS_CACHE_SIZE, 30'000'000> ignoredAirplanes; // Recheck filtered aircraft after 30 seconds.
+    AddressCache<MAX_ADDRESS_CACHE_SIZE> ignoredAirplanes;
     AdsbDataCollector<MAX_PLANES_TRACKED, 5'000'000> adsbDataCollector;
 
     SemaphoreHandle_t mutex;
@@ -122,6 +122,7 @@ private:
     void processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors = {}, bool df17PrefixRestored = false, bool earlyLastBit = false, bool earlyLastBitError = false);
 
     bool outOfAltitudeRange(const GATAS::OwnshipPositionInfo &opi, int32_t otherellipseHeight);
+    static uint32_t filterCacheDurationUs(uint32_t distanceOutsideMetres, uint32_t closingMetresPerSecond, uint32_t maxSeconds);
 
     void on_receive_unknown(const etl::imessage &msg)
     {

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <etl/bit_stream.h>
@@ -11,6 +12,11 @@
 namespace
 {
     constexpr bool classifyModeS = true;
+    // Combined closure for two aircraft at 250 kt or 2,000 ft/min each, rounded up.
+    constexpr float horizontalFloorMps = 258.0f;
+    constexpr float verticalFloorMps = 21.0f;
+    constexpr float horizontalMarginMps = 50.0f * KN_TO_MS;
+    constexpr float verticalMarginMps = 1'000.0f * FTPMIN_TO_MS;
 
     bool freshOwnship(uint32_t timestamp)
     {
@@ -70,8 +76,11 @@ void ADSBDecoder::getConfiguration(const Configuration &config)
     const auto address = aircraft.addressType == GATAS::AddressType::ICAO && !aircraft.groundStation &&
                          aircraft.icaoAddress < 0xffffff ? aircraft.icaoAddress : 0U;
     ownIcao = address;
-    filterAbove = config.valueByPath(1'500, NAME, "filterAbove");
-    filterBelow = config.valueByPath(1'500, NAME, "filterBelow");
+    // 3,000 ft is 914.4 m; round up to preserve the minimum in whole metres.
+    constexpr int32_t minimumAltitudeFilterMetres = 915;
+    filterAbove = etl::max(minimumAltitudeFilterMetres, config.valueByPath(minimumAltitudeFilterMetres, NAME, "filterAbove"));
+    filterBelow = etl::max(minimumAltitudeFilterMetres, config.valueByPath(minimumAltitudeFilterMetres, NAME, "filterBelow"));
+    ignoredAirplanes.clear();
 }
 
 void ADSBDecoder::on_receive(const GATAS::ConfigUpdatedMsg &msg)
@@ -432,11 +441,32 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
             const auto ellipseHeight = current.ellipseHeight();
             // Altitude filtering + Radius filtering
             // to prevent aircraft taking up resources that are not a factor.
-            if (outOfAltitudeRange(ownship, ellipseHeight) || fromOwn.distance > filterRadius)
+            const uint32_t radius = filterRadius;
+            const bool distanceRejected = fromOwn.distance > radius;
+            const int64_t heightDifference = static_cast<int64_t>(ellipseHeight) - ownship.ellipseHeight;
+            const int64_t altitudeOutside = heightDifference > filterAbove ? heightDifference - filterAbove :
+                (heightDifference < -static_cast<int64_t>(filterBelow) ? -heightDifference - filterBelow : 0);
+            if (altitudeOutside > 0 || distanceRejected)
             {
                 statistics.totalMsgIgnored += 1;
-                // printf("Ignored  t:%06ld a:%06lX gnsAlt:%ldm gnsAlt:%0.2fft distance:%ld\n", usTime / 1'000'000, current.icao, current.ellipseHeight, current.ellipseHeight * M_TO_FT, fromOwn.distance);
-                if (!ignoredAirplanes.insert(mm.aa, ignoreTime))
+                // Assume at least 500 kt / 4,000 ft/min combined closure. Sum speed
+                // magnitudes to allow for turns and add room for acceleration.
+                uint32_t distanceUs = 0;
+                uint32_t altitudeUs = 0;
+                if (distanceRejected)
+                {
+                    const float closing = ownship.groundSpeed + current.velocity * KN_TO_MS + horizontalMarginMps;
+                    distanceUs = filterCacheDurationUs(fromOwn.distance - radius,
+                        static_cast<uint32_t>(ceilf(fmaxf(horizontalFloorMps, closing))), 120);
+                }
+                if (altitudeOutside > 0)
+                {
+                    const float closing = fabsf(ownship.verticalSpeed) + fabsf(current.verticalRateFpm * FTPMIN_TO_MS) + verticalMarginMps;
+                    const auto outside = static_cast<uint32_t>(etl::min<int64_t>(altitudeOutside, UINT32_MAX));
+                    altitudeUs = filterCacheDurationUs(outside, static_cast<uint32_t>(ceilf(fmaxf(verticalFloorMps, closing))), 60);
+                }
+                // Both filters must pass. Use the current radius at the next evaluation.
+                if (!ignoredAirplanes.insert(mm.aa, ignoreTime, etl::max(distanceUs, altitudeUs)))
                 {
                     statistics.ignoredAircraftFull += 1;
                 }
@@ -481,6 +511,17 @@ void ADSBDecoder::processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<co
     }
 }
 
+uint32_t ADSBDecoder::filterCacheDurationUs(uint32_t distanceOutsideMetres, uint32_t closingMetresPerSecond, uint32_t maxSeconds)
+{
+    constexpr uint32_t receptionMarginSeconds = 15;
+    const uint32_t crossingSeconds = distanceOutsideMetres / closingMetresPerSecond;
+    if (crossingSeconds <= receptionMarginSeconds)
+    {
+        return 0;
+    }
+    return etl::min(crossingSeconds - receptionMarginSeconds, maxSeconds) * 1'000'000U;
+}
+
 bool ADSBDecoder::outOfAltitudeRange(const GATAS::OwnshipPositionInfo &opi, int32_t otherellipseHeight)
 {
     return (otherellipseHeight - opi.ellipseHeight) > filterAbove || (opi.ellipseHeight - otherellipseHeight) > filterBelow;
@@ -489,7 +530,7 @@ bool ADSBDecoder::outOfAltitudeRange(const GATAS::OwnshipPositionInfo &opi, int3
 void ADSBDecoder::on_receive(const GATAS::Every5SecMsg &msg)
 {
     (void)msg;
-    if (auto guard = SemaphoreGuard(10, mutex))
+    if (auto guard = SemaphoreGuaronce exd(10, mutex))
     {
         auto usTime = CoreUtils::monotonic();
         ignoredAirplanes.evictOldEntries(CoreUtils::timeUs32Raw());
