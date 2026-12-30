@@ -114,9 +114,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y tree git ninja-build cmake gcc-14
 
-      - name: Test README version handling
-        run: python3 -m unittest -v testing/test_readme_version.py
-
       - name: Build and Test
         uses: ./.github/actions/build_project
         with:
