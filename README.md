@@ -1,7 +1,7 @@
 # GATAS Conspicuity Device
 
-[![Build GATAS](https://github.com/rvt/openace/actions/workflows/ci.yml/badge.svg)](https://github.com/rvt/openace/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/upcoming-v4.0.0-blue)
+[![Build GATAS](https://github.com/gatasConspicuity/gatas/actions/workflows/ci.yml/badge.svg)](https://github.com/gatasConspicuity/gatas/actions/workflows/ci.yml)
+![version](https://img.shields.io/badge/version-unreleased-blue)
 
 [<img src="doc/img/Discord-Logo-Blurple.png" height="45px">](https://discord.gg/J6mXTcWndS)
 
@@ -31,7 +31,7 @@ depending on the selected service and EFB.
 | FLARM | Yes | Yes | FLARM 2024 protocol support. |
 | ADS-L | Yes | Yes | Includes ADS-L Issue 2 groundstation uplink. |
 | FANET | Yes | Yes | Transmission and reception depend on aircraft and radio configuration. |
-| ADS-B | No | Yes | Receive-only; see [ADS-B reception](#ads-b-reception). |
+| ADS-B | No | Yes | Direct 1090 MHz reception with a compatible LR2021, or via GATAS Connect or Dump1090; see [ADS-B reception](#ads-b-reception). |
 
 Enabled protocols share radio airtime. The adaptive scheduler can give more receive slots to
 protocols that are currently seeing traffic. Actual radio support depends on the fitted transceiver,
@@ -130,9 +130,21 @@ selectable. See [Firmware clock selection](doc/build-clock.md).
 See [For developers](https://gatasconspicuity.github.io/gatasDoc/for-developers/) for Docker build
 instructions. Firmware clock options are documented in [Firmware clock selection](doc/build-clock.md).
 
-For all changes in this release, see the [changelog](./CHANGELOG.md). The current development
-version is 4.0.0; upgrading to it requires manual reconfiguration because legacy JSON profiles
-cannot be imported. Follow the [INI migration guide](doc/ini-configuration.md) before upgrading.
+For all changes, see the [changelog](./CHANGELOG.md). Upgrading to 4.0.0 requires manual
+reconfiguration because legacy JSON profiles cannot be imported. Follow the
+[INI migration guide](doc/ini-configuration.md) before upgrading.
+
+## Preparing a release
+
+Run the **Build GaTas** release workflow from the branch to release and enter a tag such as
+`v4.0.6` or `v4.0.6-rc1`. For a stable release, first add its section to `CHANGELOG.md`.
+The workflow updates the version badge, commits the README, creates the tag, and builds and
+publishes that exact commit. A manually pushed tag must already match the README badge or the
+release workflow fails. The workflow needs permission to push the selected branch and tag.
+
+On non-`master` branches, a push to an untagged commit updates a versioned badge to `unreleased`.
+The automation pushes a README-only commit, so branch protection must allow the workflow to push.
+The `master` branch is expected to remain at a released, tagged commit.
 
 ## Tested electronic flight bags
 
