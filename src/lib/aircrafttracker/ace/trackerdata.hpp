@@ -196,7 +196,7 @@ public:
         // needs current ownship and tracked-traffic context: require two fresh, nearby reports that agree
         // in implied pressure before deriving an ownship offset. Keep that selection policy in the tracker.
         const auto now = CoreUtils::timeUs32();
-        if (ownship.timestamp == 0 || now - ownship.timestamp > GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US)
+        if (!ownship.ownshipValid(now))
         {
             return etl::nullopt;
         }

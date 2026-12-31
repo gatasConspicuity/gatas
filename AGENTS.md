@@ -30,7 +30,8 @@ Updaet agents and changelog- Keep shared code compatible with the C++ standard c
 - Use explicit status values for firmware errors. The firmware builds with exceptions disabled.
 - Document hardware assumptions and units in APIs, configuration, and timing calculations.
 - Do not introduce trailing-underscore variable names by default. Prefer the existing local naming style unless a specific file or API already requires a different convention.
-- Do not add mutexes or spinlocks around standalone reads or assignments of naturally aligned scalar values up to 32 bits (including bool and 8/16/32-bit values). These accesses are atomic on the RP2040/RP2350. Protect related values together when they must remain consistent as a pair or group; this rule does not cover read-modify-write operations or values wider than 32 bits.
+- Do not add mutexes or spinlocks around standalone reads or assignments of naturally aligned scalar values up to 32 bits (including bool and 8/16/32-bit values). These accesses are atomic on the RP2040/RP2350. Protect related values when correctness requires a consistent snapshot. Do not assume that read-modify-write operations or wider accesses are atomic.
+- Do not add locks or flag missing synchronization in reviews for naturally aligned, single-writer `uint32_t` counters used only by Monitor/`getData()`. This includes increments, totals and maxima such as Mode S `decodeUs` and `maxDecodeUs`. Monitor may read these counters at different points in an update. That is acceptable for diagnostics.
 - Prefer `SynchronizedValue` for small shared datasets that need synchronized snapshots or updates. Keep copies and updates short and non-blocking because they run under a spinlock.
 - Handle mutexes with RAII `SemaphoreGuard` scopes. Preferred pattern:
   ```cpp

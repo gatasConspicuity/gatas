@@ -11,7 +11,6 @@
 
 namespace CoreUtils
 {
-    uint32_t timeUs32();
     float pressureAltitudeFromHpa(float pressureHpa);
 }
 
@@ -75,8 +74,6 @@ namespace GATAS
         }
 
     public:
-        static constexpr uint32_t OWNSHIP_POSITION_MAX_AGE_US = 5'000'000;
-
         SynchronizedValue<OwnshipPositionInfo> location;
 
         void init(spin_lock_t *lock)
@@ -120,12 +117,7 @@ namespace GATAS
             }
 
             const auto fix = location.load();
-
-            const uint32_t ageUs =
-                CoreUtils::timeUs32() - fix.timestamp;
-
-            if (fix.timestamp == 0 ||
-                ageUs > OWNSHIP_POSITION_MAX_AGE_US)
+            if (!fix.ownshipValid())
             {
                 return;
             }
@@ -143,7 +135,7 @@ namespace GATAS
         etl::optional<float> getPressureAltitude(bool measuredOnly = false) const
         {
             const auto fix = location.load();
-            if (fix.timestamp == 0 || CoreUtils::timeUs32() - fix.timestamp > OWNSHIP_POSITION_MAX_AGE_US)
+            if (!fix.ownshipValid())
             {
                 return etl::nullopt;
             }

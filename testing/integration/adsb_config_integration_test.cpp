@@ -97,9 +97,17 @@ addressType=ICAO
     bus.receive(GATAS::SelectAircraftRequestMsg{0x502cd1});
     send(a);
     send(b, 0, GATAS::TrafficIngress::Dump1090);
-    send(b);
+    send(b, 1); // CRC-valid, with a flagged Manchester bit.
+    send("8c502cd1589992ecbaf1a4140b65", 1); // Repaired DF17.
     send("8d502cd19908c532903c9cced691");
     CHECK(firstObservation == state.bestPressureOffset()->observedMs);
+    send(b);
+    REQUIRE(state.bestPressureOffset());
+    CHECK(GATAS::PressureSource::ADSBOwnship == state.bestPressureOffset()->source);
+    CHECK(Catch::Approx(29625 * FT_TO_M - 1000) == state.bestPressureOffset()->metres);
+    CHECK(firstObservation < state.bestPressureOffset()->observedMs);
+    CHECK(2 == observer.notifications);
+    CHECK(0 == decoder.adsbDataCollector.size());
     now += 31'000'000;
     send(commB);
     CHECK_FALSE(state.bestPressureOffset()); // No recent fix for a new direct offset.
@@ -110,7 +118,7 @@ addressType=ICAO
     CHECK(GATAS::PressureSource::ADSBOwnship == state.bestPressureOffset()->source);
     CHECK(Catch::Approx(29625 * FT_TO_M - 1000) == state.bestPressureOffset()->metres);
     REQUIRE(0 == decoder.adsbDataCollector.size());
-    CHECK(2 == observer.notifications);
+    CHECK(3 == observer.notifications);
     bus.unsubscribe(observer);
     REQUIRE(config.setData("[config]\naircraftId=A\n", "/api/Config/config.ini"));
     REQUIRE(decoder.ownIcao == 0xa82aa0);

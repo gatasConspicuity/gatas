@@ -10,6 +10,7 @@ namespace CoreUtils
 {
     // TODO: Reorganise some of our models, this one is neede,d but we cannot include coreutils
     struct distanceRelNorthRelEastInt;
+    uint32_t timeUs32();
 }
 
 namespace GATAS
@@ -373,6 +374,12 @@ namespace GATAS
         int16_t geoidSeparation;                 // The distance from the surface of an ellipsoid to the surface of the geoid.
         bool airborne;                           // Is the aircraft airborne, can this be taken from GS? It can be rare under normal situations that GS is low, even though we are flying (large headwind??)
         Config::Conspicuity conspicuity;         // Configuration for this aircraft, used to send out the correct data
+        bool ownshipValid(uint32_t nowUs = CoreUtils::timeUs32()) const
+        {
+            constexpr uint32_t maxAgeUs = 5'000'000;
+            return timestamp != 0 && nowUs - timestamp <= maxAgeUs;
+        }
+
         int32_t heightMsl() const
         {
             return ellipseHeight - geoidSeparation;

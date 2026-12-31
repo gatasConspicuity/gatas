@@ -52,8 +52,7 @@ namespace CoreUtils
         const auto offset = state.bestPressureOffset();
         const auto fix = state.location.load();
         // A pressure reference needs both an unexpired offset and a recent ownship fix.
-        const bool hasPressure = offset && fix.timestamp != 0 &&
-                                 timeUs32() - fix.timestamp <= GATAS::OwnshipState::OWNSHIP_POSITION_MAX_AGE_US;
+        const bool hasPressure = offset && fix.ownshipValid();
         // Prefer reported pressure altitude when ownship uses pressure or MSL fallback is disabled.
         if (position.isPressureAltitudeValid() && (hasPressure || !allowMslFallback))
         {

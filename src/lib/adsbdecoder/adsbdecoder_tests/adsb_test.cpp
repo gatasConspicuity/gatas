@@ -125,7 +125,8 @@ etl::message_bus<4> bus;
 MockConfig mockConfig{bus};
 GATAS::OwnshipState ownshipState;
 
-static void sendFrame(etl::imessage_bus &bus, const uint8_t *frame, GATAS::TrafficIngress ingress)
+static void sendFrame(etl::imessage_bus &bus, const uint8_t *frame, GATAS::TrafficIngress ingress,
+                      GATAS::ConspicuityProtocol protocol = GATAS::ConspicuityProtocol::ADSB)
 {
     constexpr auto length = GATAS::MAX_MODE_S_MESSAGE_LENGTH;
     auto &pool = BaseModule::getGlobalPool();
@@ -142,7 +143,7 @@ static void sendFrame(etl::imessage_bus &bus, const uint8_t *frame, GATAS::Traff
         length,
         0,
         1'090'000'000,
-        GATAS::ConspicuityProtocol::ADSB,
+        protocol,
         INT8_MIN,
         ingress});
 }
@@ -201,7 +202,7 @@ TEST_CASE("ADSBDecoder loads and refreshes the configured altitude filters")
     CHECK(decoder.outOfAltitudeRange(fix, 84));
 }
 
-TEST_CASE("Ownship ADS-B altitude does not enter the Mode S pressure path", "[ownship]")
+TEST_CASE("Ownship DF17 uses only clean local barometric altitude with a fresh fix", "[ownship]")
 {
     etl::message_bus<4> localBus;
     MockConfig config{localBus};
@@ -214,13 +215,51 @@ TEST_CASE("Ownship ADS-B altitude does not enter the Mode S pressure path", "[ow
     decoder.start();
     Test observer{localBus};
     const auto before = time_us_64();
+    time_us_64_SET(10'000'000);
     uint8_t frame[14];
     CoreUtils::hexStrToByteArray("8d502cd1589992ecbaf1a4140b65", frame);
     sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
     REQUIRE_FALSE(state.bestPressureOffset());
-    time_us_64_SET(before + 500'000);
+
+    GATAS::OwnshipPositionInfo fix{};
+    fix.timestamp = CoreUtils::timeUs32();
+    fix.ellipseHeight = 1000;
+    state.location.store(fix);
+    sendDump1090Frame(localBus, frame);
+    CHECK_FALSE(state.bestPressureOffset());
+
+    frame[13] ^= 1;
     sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
-    REQUIRE_FALSE(state.bestPressureOffset());
+    CHECK_FALSE(state.bestPressureOffset());
+    frame[13] ^= 1;
+
+    // Generate CRC-valid variants with GNSS height and unavailable barometric altitude.
+    for (const bool gnss : {true, false})
+    {
+        uint8_t variant[sizeof(frame)];
+        std::memcpy(variant, frame, sizeof(variant));
+        if (gnss)
+        {
+            variant[4] = 20 << 3;
+        }
+        else
+        {
+            variant[5] = 0;
+            variant[6] &= 0x0f;
+        }
+        const auto crc = mode_s_checksum(variant, 112);
+        variant[11] = crc >> 16;
+        variant[12] = crc >> 8;
+        variant[13] = crc;
+        sendFrame(localBus, variant, GATAS::TrafficIngress::Transceiver);
+        CHECK_FALSE(state.bestPressureOffset());
+    }
+
+    sendFrame(localBus, frame, GATAS::TrafficIngress::Transceiver);
+    REQUIRE(state.bestPressureOffset());
+    CHECK(GATAS::PressureSource::ADSBOwnship == state.bestPressureOffset()->source);
+    CHECK(Catch::Approx(29625 * FT_TO_M - 1000) == state.bestPressureOffset()->metres);
+    CHECK(0 == decoder.adsbDataCollector.size());
     CHECK_FALSE(observer.received);
     time_us_64_SET(before);
 }
@@ -558,6 +597,9 @@ TEST_CASE("ADSB decoder accepts complete DF17 frames from the radio bus")
     };
 
     send(GATAS::ConspicuityProtocol::FANET, sizeof(sample));
+    sendFrame(radioBus, sample, GATAS::TrafficIngress::Transceiver, GATAS::ConspicuityProtocol::OGN);
+    CHECK(0 == decoder.statistics.framesReceived);
+    CHECK(0 == decoder.statistics.framesDropped);
     send(GATAS::ConspicuityProtocol::ADSB, sizeof(sample) - 1);
     auto *shortFrame = static_cast<uint8_t *>(pool.alloc(sizeof(sample) - 1));
     REQUIRE(shortFrame != nullptr);
@@ -679,6 +721,13 @@ TEST_CASE("Filtered aircraft use the updated radius after cache expiry")
         state.location.store(location);
     }
     time_us_64_SET(101'000'000);
+    const auto crcErrors = decoder.statistics.crcErrors;
+    const auto ignored = decoder.statistics.totalMsgIgnored;
+    odd[13] ^= 1;
+    sendDump1090Frame(localBus, odd);
+    odd[13] ^= 1;
+    CHECK(decoder.statistics.crcErrors == crcErrors + 1);
+    CHECK(decoder.statistics.totalMsgIgnored == ignored);
     sendDump1090Frame(localBus, velocity);
     sendDump1090Frame(localBus, odd);
     sendDump1090Frame(localBus, even);
@@ -831,7 +880,7 @@ TEST_CASE("ADS-B ingress and RSSI come from the position pair")
         const bool onboard = expected != TrafficIngress::Transceiver;
         time_us_64_SET(before + 5'000'000);
         send(onboard, "8d407a0558178312d6eefaca54eb", -75);
-        REQUIRE(expected == decoder.adsbDataCollector.current().positionIngress);
+        REQUIRE(expected == decoder.adsbDataCollector.cache.at(0x407a05).positionIngress);
 
         time_us_64_SET(before + 6'000'000);
         send(onboard, "8d407a059908e102980c93715499", -40);
@@ -907,10 +956,10 @@ TEST_CASE("ADS-B pressure altitude expires five seconds after the last valid bar
         checkHeight("8d407a059908e102980c8371b441", -15); // -50 ft
         checkHeight("8d407a059908e102980c7e8bacda", 952);  // +3125 ft
         checkHeight("8d407a059908e102980c7f7458d3", geoid); // Positive saturation
-        CHECK_FALSE(decoder.adsbDataCollector.current().gnssMinusBaroMetres.has_value());
+        CHECK_FALSE(decoder.adsbDataCollector.cache.at(0x407a05).gnssMinusBaroMetres.has_value());
         checkHeight("8d407a059908e102980cfe8caa1a", -952); // -3125 ft
         checkHeight("8d407a059908e102980cff735e13", geoid); // Negative saturation
-        CHECK_FALSE(decoder.adsbDataCollector.current().gnssMinusBaroMetres.has_value());
+        CHECK_FALSE(decoder.adsbDataCollector.cache.at(0x407a05).gnssMinusBaroMetres.has_value());
         checkHeight("8d407a059908e102980c0176ae9a", 0);   // Reported zero
         checkHeight("8d407a059908e102980c00895a93", geoid);
         checkHeight("8d407a059908e102980c808e5c53", geoid); // Sign bit only
@@ -949,10 +998,10 @@ TEST_CASE("ADS-B pressure altitude expires five seconds after the last valid bar
     time_us_Value += uint64_t{1} << 32;
     decoder.on_receive(GATAS::Every5SecMsg{});
     send("8d407a059908e102980c93715499"); // Velocity
-    CHECK(1097 == decoder.adsbDataCollector.current().pressureAlt);
+    CHECK(1097 == decoder.adsbDataCollector.cache.at(0x407a05).pressureAlt);
     send("8d407a05a017867d1ce5ecca68b0"); // Odd GNSS position
     REQUIRE(receiver.received);
-    CHECK(GATAS::INVALID_BARO_ALTITUDE == decoder.adsbDataCollector.current().pressureAlt);
+    CHECK(GATAS::INVALID_BARO_ALTITUDE == decoder.adsbDataCollector.cache.at(0x407a05).pressureAlt);
     CHECK(GATAS::INVALID_BARO_ALTITUDE == receiver.position.pressureAlt);
 
 }

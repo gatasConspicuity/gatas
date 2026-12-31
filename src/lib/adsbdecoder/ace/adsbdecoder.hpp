@@ -33,14 +33,13 @@ private:
     {
         // Every decoder input ends in exactly one of processed or dropped.
         uint32_t framesReceived = 0;
-        // Matches RxDataFrameQueue.framesDispatched for transceiver ingress.
+        // Counts only ADS-B frames from RxDataFrameQueue.
         uint32_t transceiverFramesReceived = 0;
         uint32_t framesProcessed = 0;
         uint32_t framesDropped = 0;
         uint32_t nonDf17 = 0;
         uint32_t crcErrors = 0;
         uint32_t correctedFrames = 0;
-        uint32_t knownAircraftFull = 0;
         uint32_t ignoredAircraftFull = 0;
         uint32_t totalMsgReceived = 0;
         uint32_t totalMsgIgnored = 0;
@@ -77,7 +76,7 @@ private:
     } modeS;
     uint32_t ownIcao = 0;
 
-    void ownAltitude(int32_t feet);
+    bool ownAltitude(int32_t feet);
 
     void modeSData(etl::string_stream &stream) const;
 
@@ -120,6 +119,16 @@ private:
     void on_receive(const GATAS::RadioRxManchesterMsg &msg);
 
     void processAdsbData(const GATAS::RadioRxMsgBase &msg, etl::span<const uint8_t> errors = {}, bool df17PrefixRestored = false, bool earlyLastBit = false, bool earlyLastBitError = false);
+
+    enum class ModeSFrameResult { Adsb, Processed, Dropped };
+    ModeSFrameResult classifyRadioFrame(const uint8_t *data, size_t length, bool damaged, bool badHeader);
+    void recordRadioDf17(const uint8_t *data, bool crcValid, bool clean, int8_t repair);
+    bool decodeTrackFrame(const GATAS::RadioRxMsgBase &msg, const uint8_t *data, bool clean);
+
+    static void collectTrackFields(AdsbCombinedDataStatus &aircraft, const GATAS::RadioRxMsgBase &msg,
+                                   const mode_s_msg &mm, uint64_t usTime, bool clean);
+    bool filterAndPublishTrack(AdsbCombinedDataStatus &aircraft, GATAS::AircraftAddress address,
+                               uint32_t ignoreTime, uint32_t positionTime, uint64_t usTime);
 
     bool outOfAltitudeRange(const GATAS::OwnshipPositionInfo &opi, int32_t otherellipseHeight);
     static uint32_t filterCacheDurationUs(uint32_t distanceOutsideMetres, uint32_t closingMetresPerSecond, uint32_t maxSeconds);

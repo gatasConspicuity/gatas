@@ -3,9 +3,12 @@
 This document maps every message type to its sender(s) and receiver(s).
 
 ADSBDecoder reads the selected ICAO profile at startup and on configuration
-updates. When Mode S classification is enabled, it can use locally received DF4 and DF20 pressure altitude with the
-configured ICAO address and a fresh ownship fix to update the `ADSBOwnship`
-offset. The [scheduled LR2021 detector](lr2021.md#compatibility-and-validation) currently filters out those formats. Selected altimeter settings are diagnostic.
+updates. Clean, locally received DF17 airborne position reports with barometric
+altitude (TC9–18) can update the `ADSBOwnship` offset when the ICAO matches and
+the ownship fix is fresh. Ownship reports bypass the traffic collector. Locally
+received DF4 and DF20 altitude replies can also update the offset when Mode S
+classification and additional [LR2021 Mode S capture](lr2021.md#compatibility-and-validation)
+are enabled. Selected altimeter settings are diagnostic.
 
 On `Every5SecMsg` from Idle, ADSBDecoder removes expired ignore-cache entries.
 An incoming frame can also trigger reconsideration once its entry expires.

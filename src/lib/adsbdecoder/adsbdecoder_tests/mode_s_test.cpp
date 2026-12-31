@@ -99,6 +99,46 @@ TEST_CASE("Mode S classifies the nominal payload and keeps parity overlays out o
 
 }
 
+TEST_CASE("Mode S checks Manchester flags up to the reply length and keeps DF17 repair possible")
+{
+    etl::message_bus<4> bus;
+    MockConfig config{bus};
+    GATAS::OwnshipState ownship;
+    ADSBDecoder decoder{bus, config, ownship};
+    xSemaphoreTakeValue = pdTRUE;
+    REQUIRE(GATAS::PostConstruct::OK == decoder.postConstruct());
+    decoder.start();
+    auto &pool = BaseModule::getGlobalPool();
+    auto send = [&](const char *capture, size_t errorByte, uint8_t headerMask = 0)
+    {
+        auto *frame = static_cast<uint8_t *>(pool.alloc(14));
+        auto *errors = static_cast<uint8_t *>(pool.alloc(14));
+        REQUIRE(frame);
+        REQUIRE(errors);
+        CoreUtils::hexStrToByteArray(capture, frame);
+        etl::fill_n(errors, 14, 0);
+        errors[0] = headerMask;
+        errors[errorByte] = 1;
+        bus.receive(GATAS::RadioRxManchesterMsg{
+            pool, frame, errors, 14, 0, 1'090'000'000, GATAS::ConspicuityProtocol::ADSB, -65});
+    };
+
+    send("20001338dbd37bffffffffffffff", 7); // First byte after a short DF4.
+    REQUIRE(1 == decoder.modeS.df[4]);
+    REQUIRE(0 == decoder.modeS.manchesterErrors);
+    send("20001338dbd37bffffffffffffff", 6); // Last byte inside DF4.
+    send("a00013198b51213820b4d5edd98d", 13); // Last byte inside DF20.
+    REQUIRE(1 == decoder.modeS.df[4]);
+    REQUIRE(0 == decoder.modeS.df[20]);
+    REQUIRE(2 == decoder.modeS.manchesterErrors);
+
+    // Both the length bit and the last parity bit of a valid DF17 were flipped.
+    send("0d502cd1589992ecbaf1a4140b64", 13, 0x80);
+    REQUIRE(1 == decoder.modeS.corrected17);
+    REQUIRE(1 == decoder.modeS.valid17);
+    REQUIRE(3 == decoder.modeS.manchesterErrors);
+}
+
 TEST_CASE("DF17 early capture alignment is chosen only when CRC validates it")
 {
     etl::message_bus<4> bus;
