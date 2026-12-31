@@ -1,0 +1,45 @@
+name: Mark development README unreleased
+
+on:
+  push:
+    branches:
+      - '**'
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  update:
+    if: github.ref_name != 'master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Mark untagged branch tip unreleased
+        env:
+          BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$(git tag --points-at HEAD --list 'v*')" ]]; then
+            echo 'Branch tip is tagged; retain its version badge.'
+            exit 0
+          fi
+          python3 .github/scripts/readme_version.py set unreleased
+          if git diff --quiet -- README.md; then
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md
+          git commit -m 'Mark development version unreleased'
+          # A normal push fails instead of overwriting newer branch work.
+          git push origin "HEAD:refs/heads/$BRANCH"
+          # GITHUB_TOKEN pushes do not trigger push workflows; dispatch CI explicitly.
+          if ! gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"; then
+            echo 'Failed to start CI for the updated branch; run the CI workflow manually.' >&2
+            exit 1
+          fi
