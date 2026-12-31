@@ -1,7 +1,7 @@
 # GATAS Conspicuity Device
 
 [![Build GATAS](https://github.com/gatasConspicuity/gatas/actions/workflows/ci.yml/badge.svg)](https://github.com/gatasConspicuity/gatas/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-unreleased-blue)
+![version](https://img.shields.io/badge/version-v4.0.0--rc8-blue)
 
 [<img src="doc/img/Discord-Logo-Blurple.png" height="45px">](https://discord.gg/J6mXTcWndS)
 
