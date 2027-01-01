@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "ace/constants.hpp"
 #include "ace/basemodule.hpp"
@@ -40,12 +40,9 @@ private:
 
 public:
     static constexpr const etl::string_view NAME = "SerialADSB";
-    SerialADSB(etl::imessage_bus &bus, const GATAS::PinTypeMap &pins) : BaseModule(bus, NAME),
-                                                                          pioSerial{pins, SERIAL_BAUDRATE, PioSerial::CallBackFunction::create<SerialADSB, &SerialADSB::processNewSentence>(*this)}
-    {
-    }
-
-    SerialADSB(etl::imessage_bus &bus, const Configuration &config) : SerialADSB(bus, config.pinMap(NAME))
+    SerialADSB(etl::imessage_bus &bus, const Configuration &config) : BaseModule(bus, NAME),
+        pioSerial{config.hardwarePin(NAME, "rx"), config.hardwarePin(NAME, "tx"), SERIAL_BAUDRATE,
+                  PioSerial::CallBackFunction::create<SerialADSB, &SerialADSB::processNewSentence>(*this)}
     {
     }
 

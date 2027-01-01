@@ -1,6 +1,6 @@
-#include <stdint.h>
-#include <inttypes.h>
-#include <stdio.h>
+#include <cstdint>
+#include <cinttypes>
+#include <cstdio>
 
 #include "etl/span.h"
 #include "etl/string_view.h"

@@ -2,6 +2,7 @@
 #include "ace/debug.hpp"
 #include "ace/coreutils.hpp"
 #include "ace/models.hpp"
+#include "ace/measure.hpp"
 
 #include "etl/algorithm.h"
 
@@ -12,7 +13,7 @@ GATAS::PostConstruct AircraftTracker::postConstruct()
     {
         return GATAS::PostConstruct::MUTEX_ERROR;
     }
-    if (xTaskCreate(aircraftTrackerTrampoline, AircraftTracker::NAME.cbegin(), configMINIMAL_STACK_SIZE + 768, this, tskIDLE_PRIORITY + 2, &taskHandle) != pdPASS)
+    if (xTaskCreate(aircraftTrackerTrampoline, AircraftTracker::NAME.cbegin(), configMINIMAL_STACK_SIZE + 512, this, tskIDLE_PRIORITY + 2, &taskHandle) != pdPASS)
     {
         vSemaphoreDelete(trackedAircraftMutex);
         return GATAS::PostConstruct::TASK_ERROR;
@@ -68,14 +69,19 @@ void AircraftTracker::on_receive(const GATAS::Every5SecMsg &msg)
     xTaskNotify(taskHandle, TaskState::MAINTAIN, eSetBits);
 }
 
+void AircraftTracker::on_receive(const GATAS::Every30SecMsg &)
+{
+    xTaskNotify(taskHandle, TaskState::ESTIMATE_PRESSURE, eSetBits);
+}
+
 void AircraftTracker::getData(etl::string_stream &stream, const etl::string_view path) const
 {
     (void)path;
     auto guard = SemaphoreGuard<>(portMAX_DELAY, trackedAircraftMutex);
     stream << "{";
-    for (uint8_t i = 0; i < static_cast<uint8_t>(GATAS::DataSource::_RADIO); i++)
+    for (size_t i = 0; i < GATAS::RADIO_PROTOCOLS.size(); ++i)
     {
-        stream << "\"" << GATAS::dataSourceIntToString(i) << ":AntPolar\":";
+        stream << "\"" << GATAS::toString(GATAS::RADIO_PROTOCOLS[i]) << ":AntPolar\":";
         antennaRadiationPattern[i].serialize(stream);
         stream << ",";
     }
@@ -84,27 +90,25 @@ void AircraftTracker::getData(etl::string_stream &stream, const etl::string_view
     stream << ",\"positionsProcessed:k\":" << statistics.positionsProcessed;
     stream << ",\"adaptiveRadius:m\":" << trackedAircraft.radius();
     const char *pressureSource = "None";
-    if (const auto selected = ownshipState.selectedPressureAltitude())
+    const auto selected = ownshipState.bestPressureOffset();
+    if (selected)
     {
-        if (selected->method == GATAS::PressureSource::PressureSensor)
+        switch (selected->source)
         {
-            pressureSource = selected->origin == GATAS::BarometricSource::Internal ? "BMP280" : "Mobile";
-        }
-        else if (selected->origin == GATAS::BarometricSource::External &&
-                 selected->method == GATAS::PressureSource::Calculated)
-        {
-            pressureSource = "Server";
-        }
-        else
-        {
-            pressureSource = "Unknown";
+        case GATAS::PressureSource::SensorInternal: pressureSource = "Sensor"; break;
+        case GATAS::PressureSource::ADSBOwnship: pressureSource = "Ownship Mode S"; break;
+        case GATAS::PressureSource::SensorExternal: pressureSource = "Mobile"; break;
+        case GATAS::PressureSource::ADSBDerived: pressureSource = "ADS-B derived"; break;
+        case GATAS::PressureSource::CalculatedInternal: pressureSource = "Calculated locally"; break;
+        case GATAS::PressureSource::CalculatedExternal: pressureSource = "Server"; break;
+        default: break;
         }
     }
     stream << ",\"ownshipPressureSource\":\"" << pressureSource << "\"";
     stream << ",\"aircraft:aoa\":[";
     bool first = true;
     trackedAircraft.forEachPosition([&](const GATAS::AircraftPositionInfo &aircraft)
-                                    {
+    {
         if (!first)
         {
             stream << ",";
@@ -112,12 +116,13 @@ void AircraftTracker::getData(etl::string_stream &stream, const etl::string_view
         first = false;
         stream << "\"";
         CoreUtils::streamIcaoAddress(stream, aircraft.address, aircraft.addressType);
-        stream << "," << GATAS::toString(aircraft.dataSource) << "," << aircraft.distanceFromOwn << ",";
+        stream << "," << GATAS::toString(aircraft.protocol) << "," << aircraft.distanceFromOwn << ",";
         if (const auto altitude = CoreUtils::resolveTrafficAltitude(aircraft, ownshipState, false))
         {
             stream << altitude.value();
         }
-        stream << "\""; });
+        stream << "\"";
+    });
     stream << "]";
     stream << "}";
 }
@@ -132,10 +137,11 @@ void AircraftTracker::on_receive(const GATAS::IngressAircraftPositionsMsg &msg)
         {
             continue;
         }
-        uint8_t dataSource = static_cast<uint8_t>(aircraft.dataSource);
-        if (ownshipPositionValid && dataSource < antennaRadiationPattern.size())
+        const auto protocol = GATAS::radioProtocolIndex(aircraft.protocol);
+        if (ownshipPositionValid && aircraft.ingress == GATAS::TrafficIngress::Transceiver &&
+            protocol < antennaRadiationPattern.size())
         {
-            antennaRadiationPattern[dataSource].put(aircraft, op.lat, op.lon, op.track);
+            antennaRadiationPattern[protocol].put(aircraft, msg.rssidBm, op.lat, op.lon, op.track);
         }
         if (!enqueuePosition(aircraft))
         {
@@ -158,7 +164,7 @@ void AircraftTracker::on_receive(const GATAS::RadioTxPositionRequestMsg &msg)
     // radioParameters.id == 1 means O-Band Uplink
     // We do that here, because we neeed to send 10 aircraft instead of just ownship
     // Only function as ADSL uplink in ground station mode
-    if (groundStation && msg.radioParameters.config->dataSource() == GATAS::DataSource::ADSLO_HDR && msg.radioParameters.id == 1)
+    if (groundStation && msg.radioParameters.config->protocol() == GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR && msg.radioParameters.id == 1)
     {
         if (!tXqueue.full())
         {
@@ -176,11 +182,12 @@ void AircraftTracker::on_receive(const GATAS::IngressAircraftPositionMsg &msg)
         return;
     }
 
-    uint8_t dataSource = static_cast<uint8_t>(msg.position.dataSource);
+    const auto protocol = GATAS::radioProtocolIndex(msg.position.protocol);
     auto op = ownshipState.location.load();
-    if (ownshipPositionValid && dataSource < antennaRadiationPattern.size())
+    if (ownshipPositionValid && msg.position.ingress == GATAS::TrafficIngress::Transceiver &&
+        protocol < antennaRadiationPattern.size())
     {
-        antennaRadiationPattern[dataSource].put(msg, op.lat, op.lon, op.track);
+        antennaRadiationPattern[protocol].put(msg, op.lat, op.lon, op.track);
     }
 
     if (!enqueuePosition(msg.position))
@@ -211,32 +218,45 @@ void AircraftTracker::aircraftTrackerTask(void *arg)
     {
         uint32_t notifyValue = 0;
         xTaskNotifyWait(pdFALSE, ULONG_MAX, &notifyValue, portMAX_DELAY);
-        auto guard = SemaphoreGuard<>(portMAX_DELAY, trackedAircraftMutex);
-
-        // Handle timers
-        if (notifyValue & TaskState::MAINTAIN)
+        etl::optional<float> pressureOffset;
         {
-            maintenance();
-            getBus().receive(GATAS::AdapativeRadiusMsg(trackedAircraft.radius()));
+            auto guard = SemaphoreGuard<>(portMAX_DELAY, trackedAircraftMutex);
+
+            // Handle timers
+            if (notifyValue & TaskState::MAINTAIN)
+            {
+                maintenance();
+                getBus().receive(GATAS::AdapativeRadiusMsg(trackedAircraft.radius()));
+            }
+
+            // Apply new measurements before a simultaneous timer tick predicts output.
+            if (notifyValue & TaskState::NEW)
+            {
+                handleNew();
+            }
+
+            if (notifyValue & TaskState::ESTIMATE_PRESSURE)
+            {
+                pressureOffset = trackedAircraft.nearbyPressureOffset(ownshipState.location.load());
+            }
+
+            if (ownshipPositionValid && (notifyValue & TaskState::TIMER))
+            {
+                sendEligibleAircraft();
+            }
+
+            // Handle timers
+            if (ownshipPositionValid && (notifyValue & TaskState::CLOSEST_10))
+            {
+                closest10();
+            }
         }
 
-        // Apply new measurements before a simultaneous timer tick predicts output.
-        if (notifyValue & TaskState::NEW)
+        if (pressureOffset)
         {
-            handleNew();
+            ownshipState.setPressureOffset(*pressureOffset, GATAS::PressureSource::ADSBDerived);
+            getBus().receive(GATAS::BarometricPressureMsg{});
         }
-
-        if (ownshipPositionValid && (notifyValue & TaskState::TIMER))
-        {
-            sendEligibleAircraft();
-        }
-
-        // Handle timers
-        if (ownshipPositionValid && (notifyValue & TaskState::CLOSEST_10))
-        {
-            closest10();
-        }
-
     }
 }
 
@@ -278,9 +298,17 @@ void AircraftTracker::closest10()
 {
     if (Tx_Struct msg; tXqueue.pop(msg))
     {
-        auto op = ownshipState.location.load();
-        auto aircraft = trackedAircraft.adslUplinkTrigger(op);
-        getBus().receive(GATAS::EgressAircraftPositionsMsg(aircraft, msg.radioParameters, msg.radioNo));
+        constexpr size_t ADS_L_UPLINK_BYTES = GATAS::AdslObandUplinkAircraft::MAX_SIZE * sizeof(GATAS::AircraftPositionInfo);
+        static_assert(ADS_L_UPLINK_BYTES <= GATAS::LARGE_POOL_BLOCK_SIZE, "ADS-L uplink exceeds pool block size");
+
+        auto &pool = getGlobalPool();
+        PoolOwnedPtr<GATAS::GlobalPoolConfiguration, uint8_t> storage(pool, static_cast<uint8_t *>(pool.alloc(ADS_L_UPLINK_BYTES)));
+        if (storage)
+        {
+            etl::vector_ext<GATAS::AircraftPositionInfo> aircraft(storage.get(), GATAS::AdslObandUplinkAircraft::MAX_SIZE);
+            trackedAircraft.adslUplinkTrigger(ownshipState.location.load(), aircraft);
+            getBus().receive(GATAS::EgressAircraftPositionsMsg(aircraft, msg.radioParameters, msg.radioNo));
+        }
         tXqueue.clear();
     }
 }

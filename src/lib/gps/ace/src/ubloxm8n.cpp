@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../ubloxm8n.hpp"
 

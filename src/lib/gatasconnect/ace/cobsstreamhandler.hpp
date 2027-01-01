@@ -41,14 +41,6 @@ public:
         auto addPosition = [&](const GATAS::AircraftPositionInfo &position)
         {
 
-#if GATAS_DEBUG == 1
-            if (position.dataSource != GATAS::DataSource::ADSB && position.dataSource != GATAS::DataSource::MLAT)
-            {
-                GATAS_WARN("CobsStreamHandler: ignoring unexpected aircraft data source %u",
-                           static_cast<unsigned int>(position.dataSource));
-                return;
-            }
-#endif
             if (positionMessages.full())
             {
                 bus.receive(GATAS::IngressAircraftPositionsMsg(positionMessages));
@@ -98,7 +90,7 @@ public:
                 if (pressure)
                 {
                     // Store missing values too, so consumers can invalidate a previous sample.
-                    ownshipState.updateBarometricPressure(GATAS::BarometricSource::External, pressure.value(), CoreUtils::msSinceEpoch());
+                    ownshipState.updateBarometricPressure(pressure->pressurehPa, pressure->source);
                     bus.receive(GATAS::BarometricPressureMsg{});
                 }
                 continue;

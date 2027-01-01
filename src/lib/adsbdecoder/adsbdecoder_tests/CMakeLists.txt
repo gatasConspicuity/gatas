@@ -41,8 +41,10 @@ endif()
 # These examples use the standard separate compilation
 set(SOURCES_IDIOMATIC_EXAMPLES # Tests
     adsb_test.cpp
+    mode_s_test.cpp
     addresscache_test.cpp
     adsbdatacollector_test.cpp
+    cpr_test.cpp
 )
 
 string(REPLACE ".cpp" "" BASENAMES_IDIOMATIC_EXAMPLES
@@ -68,14 +70,15 @@ foreach(name ${TARGETS_IDIOMATIC_EXAMPLES})
     COMMAND ${UNIT_TEST})
 endforeach()
 
+
 configure_file(adsb.txt adsb.txt COPYONLY)
 
 set(ALL_EXAMPLE_TARGETS ${TARGETS_IDIOMATIC_EXAMPLES})
 
 foreach( name ${ALL_EXAMPLE_TARGETS} )
-  target_link_libraries( 
+  target_link_libraries(
     ${name}  PRIVATE
-    Catch2WithMain 
+    Catch2WithMain
     etl
     libmodes
     )

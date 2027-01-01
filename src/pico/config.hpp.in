@@ -15,6 +15,10 @@
 #define LWIP_HTTPD_SUPPORT_POST 1
 #define LWIP_HTTPD_FILE_EXTENSION 1
 #define LWIP_HTTPD_CUSTOM_FILES 1
+// httpd can release pooled response data before TCP acknowledges it.
+#define HTTP_IS_DATA_VOLATILE(hs) \
+    ((HTTP_IS_DYNAMIC_FILE(hs) || ((hs)->handle && (hs)->handle->pextension && \
+      ((hs)->handle->flags & FS_FILE_FLAGS_CUSTOM))) ? TCP_WRITE_FLAG_COPY : 0)
 
 // Required for the PICO and FreeRTOS
 #define TCPIP_THREAD_STACKSIZE 2048 // mDNS needs more stack
@@ -73,7 +77,6 @@
 #define ETL_DEBUG ( 1 )
 #define ETL_CHECK_PUSH_POP ( 1)
 #define GATAS_LWIP_DEBUG ( 0 )
-#define GATAS_FREERTOS_DEBUG ( 1 )
 #define GATAS_DEBUG ( 1 )
 
 // Other's that could help debugging problems
@@ -130,19 +133,23 @@
 #define GATAS_EMAFLOAT_K_FACTOR_2PS ( 1.2f )
 
 // Maximum radios that can be controlled
-#define GATAS_MAX_RADIOS ( 2 )
-// Maximum number of datasources per radio that can be handled
+#define GATAS_MAX_RADIOS ( 3 )
+// Maximum number of protocols per radio that can be handled
 #define GATAS_MAX_SOURCE_PER_RADIO ( 3 )
 
 // Maximum time the system will start scanning. If a scan result was found, then scanning will stop  aswell.
 #define GATAS_WIFISERVICE_MAX_SCAN_TIME_MS 10000
 
-// Maximum number of bluetooth connections
+// RP2040 reserves RAM for two Bluetooth connection buffers.
+#if defined(PICO_RP2040)
+#define GATAS_MAX_BLUETOOTH_CONNECTIONS ( 2 )
+#else
 #define GATAS_MAX_BLUETOOTH_CONNECTIONS ( 3 )
+#endif
 
 // Signature for Flash configuration. When this signature changes, a compete new and fresh configuration will be loaded
-// Make sure this value is the same as in gatas_default_config.json
-#define GATAS_FLASH_SIGNATURE ( 250801 )
+// Make sure this value is the same as in gatas_default_config.ini
+#define GATAS_FLASH_SIGNATURE ( @GATAS_FLASH_SIGNATURE@ )
 
 // Hard coded so we have more control of the version number for each release
 #define GATAS_CONNECT_PORT ( 3000 )

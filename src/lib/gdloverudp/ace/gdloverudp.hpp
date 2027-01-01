@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 #include <sys/time.h>
 
 /* GATAS. */
@@ -26,7 +26,7 @@ class GDLoverUDP : public BaseModule, public etl::message_router<GDLoverUDP, GAT
     friend class message_router;
 
     static constexpr uint16_t GDL90OVERUDP_DEFAULT_PORT = 4000;                                 // Default port
-    static constexpr uint16_t NUM_GDL_PACKETS = static_cast<int>(512 / sizeof(GATAS::GDLData)); // Number of GDL packets that can be buffered
+    static constexpr uint16_t NUM_GDL_PACKETS = static_cast<uint16_t>(512 / sizeof(GATAS::GDLData)); // Number of GDL packets that can be buffered
     static constexpr uint16_t UDP_BUFFER_SIZE = NUM_GDL_PACKETS * sizeof(GATAS::GDLData);
     static constexpr uint32_t FOREFLIGHT_UDP_PORT = 63093;
     enum TaskState : uint32_t

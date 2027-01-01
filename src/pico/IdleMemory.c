@@ -78,9 +78,16 @@ void vApplicationMallocFailedHook(void)
         timers, and semaphores.  The size of the FreeRTOS heap is set by the
         configTOTAL_HEAP_SIZE configuration constant in FreeRTOSConfig.h. */
 
-    /* Force an assert. */
+    HeapStats_t heapStats;
+    vPortGetHeapStats(&heapStats);
+
     puts("----------------------------------------------");
-    puts("Malloc Failed");
+    puts("FreeRTOS allocation failed");
+    printf("FreeRTOS heap (bytes): free=%lu largest=%lu min-free=%lu free-blocks=%lu\n",
+           (unsigned long)heapStats.xAvailableHeapSpaceInBytes,
+           (unsigned long)heapStats.xSizeOfLargestFreeBlockInBytes,
+           (unsigned long)heapStats.xMinimumEverFreeBytesRemaining,
+           (unsigned long)heapStats.xNumberOfFreeBlocks);
     puts("----------------------------------------------");
 
     configASSERT((volatile void *)NULL);

@@ -1,11 +1,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
-#include "math.h"
+#include <cmath>
 
 #define private public
 
-#include <stdio.h>
+#include <cstdio>
 
 #include "EMA.hpp"
 #include "encryption.hpp"

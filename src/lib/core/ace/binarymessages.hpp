@@ -89,10 +89,24 @@ public:
 
     static constexpr uint8_t AIRCRAFT_CONFIGURATION_WIFI_MODE_MASK = 0x03U;
     static constexpr uint8_t AIRCRAFT_CONFIGURATION_DIRTY_FLAG = 0x04U;
+    static constexpr uint8_t AIRCRAFT_CONFIGURATION_PRIVACY_FLAG = 0x08U;
 
     static constexpr int32_t LEGACY_ELLIPSOID_HEIGHT_OFFSET_M = 100;
     static constexpr int32_t V3_ELLIPSOID_HEIGHT_OFFSET_M = 1000;
     static constexpr int32_t PRESSURE_ALTITUDE_OFFSET_M = 1000;
+
+    // V1, V2 and V3 share these legacy byte values.
+    // This act's as a translation table between the old DataSource from gatasServer
+    // and ConspicuityProtocol. When gatasServer is going to be updated, it should
+    // follow ConspicuityProtocol and this sould only be used for V1..V3 messages
+    static constexpr etl::array COBS_TRAFFIC_PROTOCOLS{
+        GATAS::ConspicuityProtocol::FLARM,
+        GATAS::ConspicuityProtocol::ADSL_M_BAND,
+        GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR,
+        GATAS::ConspicuityProtocol::FANET,
+        GATAS::ConspicuityProtocol::OGN,
+        GATAS::ConspicuityProtocol::ADSB,
+        GATAS::ConspicuityProtocol::MLAT};
 
     static bool hasValidAircraftPositionSize(const etl::bit_stream_reader &reader, size_t fixedSize)
     {
@@ -123,7 +137,7 @@ public:
         const auto qnh = reader.read<uint16_t>();
         const auto source = reader.read<uint8_t>();
         if (!pressure || !qnh || !source ||
-            source.value() >= static_cast<uint8_t>(GATAS::PressureSource::PRESSURE_SOURCE_NO_ITEMS))
+            source.value() > static_cast<uint8_t>(GATAS::PressureSource::SensorExternal))
         {
             return etl::nullopt;
         }
@@ -153,9 +167,13 @@ public:
         }
         uint32_t addressRaw = reader.read_unchecked<uint32_t>(24U);
         uint8_t addressTypeIdx = reader.read_unchecked<uint8_t>(8U);
-        uint8_t dataSourceIdx = reader.read_unchecked<uint8_t>(8U);
-        float lat = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
-        float lon = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
+        const auto wireProtocolCode = reader.read_unchecked<uint8_t>(8U);
+        if (wireProtocolCode >= COBS_TRAFFIC_PROTOCOLS.size())
+        {
+            return etl::nullopt;
+        }
+        const float lat = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
+        const float lon = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
         int32_t heightHAE = static_cast<int32_t>(reader.read_unchecked<uint16_t>(16U)) - LEGACY_ELLIPSOID_HEIGHT_OFFSET_M;
         float track = static_cast<float>(reader.read_unchecked<uint8_t>(8U)) * (360.f / 255.f);
         float turnRate = static_cast<float>(reader.read_unchecked<int8_t>(8U)) / 5.0f;
@@ -176,7 +194,8 @@ public:
             GATAS::CallSign(callSignBuffer),
             static_cast<GATAS::AircraftAddress>(addressRaw),
             static_cast<GATAS::AddressType>(addressTypeIdx),
-            static_cast<GATAS::DataSource>(dataSourceIdx),
+            GATAS::TrafficIngress::Connect,
+            COBS_TRAFFIC_PROTOCOLS[wireProtocolCode],
             static_cast<GATAS::AircraftCategory>(aircraftCategoryIdx),
             false, // stealth
             false, // noTrack
@@ -214,9 +233,13 @@ public:
         }
         uint32_t addressRaw = reader.read_unchecked<uint32_t>(24U);
         uint8_t addressTypeIdx = reader.read_unchecked<uint8_t>(8U);
-        uint8_t dataSourceIdx = reader.read_unchecked<uint8_t>(8U);
-        float lat = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
-        float lon = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
+        const auto wireProtocolCode = reader.read_unchecked<uint8_t>(8U);
+        if (wireProtocolCode >= COBS_TRAFFIC_PROTOCOLS.size())
+        {
+            return etl::nullopt;
+        }
+        const float lat = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
+        const float lon = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
         int32_t heightHAE = static_cast<int32_t>(reader.read_unchecked<uint16_t>(16U)) - LEGACY_ELLIPSOID_HEIGHT_OFFSET_M;
         float track = static_cast<float>(reader.read_unchecked<uint8_t>(8U)) * (360.f / 255.f);
         float turnRate = static_cast<float>(reader.read_unchecked<int8_t>(8U)) / 5.0f;
@@ -238,7 +261,8 @@ public:
             GATAS::CallSign(callSignBuffer),
             static_cast<GATAS::AircraftAddress>(addressRaw),
             static_cast<GATAS::AddressType>(addressTypeIdx),
-            static_cast<GATAS::DataSource>(dataSourceIdx),
+            GATAS::TrafficIngress::Connect,
+            COBS_TRAFFIC_PROTOCOLS[wireProtocolCode],
             static_cast<GATAS::AircraftCategory>(aircraftCategoryIdx),
             false,                                                // stealth
             false,                                                // noTrack
@@ -274,9 +298,13 @@ public:
         }
         uint32_t addressRaw = reader.read_unchecked<uint32_t>(24U);
         uint8_t addressTypeIdx = reader.read_unchecked<uint8_t>(8U);
-        uint8_t dataSourceIdx = reader.read_unchecked<uint8_t>(8U);
-        float lat = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
-        float lon = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
+        const auto wireProtocolCode = reader.read_unchecked<uint8_t>(8U);
+        if (wireProtocolCode >= COBS_TRAFFIC_PROTOCOLS.size())
+        {
+            return etl::nullopt;
+        }
+        const float lat = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
+        const float lon = static_cast<float>(reader.read_unchecked<int32_t>(32U)) / 1E7f;
         int32_t heightHAE = static_cast<int32_t>(reader.read_unchecked<uint16_t>(16U)) - V3_ELLIPSOID_HEIGHT_OFFSET_M;
         float track = static_cast<float>(reader.read_unchecked<uint8_t>(8U)) * (360.f / 255.f);
         float turnRate = static_cast<float>(reader.read_unchecked<int8_t>(8U)) / 5.0f;
@@ -304,7 +332,8 @@ public:
             GATAS::CallSign(callSignBuffer),
             static_cast<GATAS::AircraftAddress>(addressRaw),
             static_cast<GATAS::AddressType>(addressTypeIdx),
-            static_cast<GATAS::DataSource>(dataSourceIdx),
+            GATAS::TrafficIngress::Connect,
+            COBS_TRAFFIC_PROTOCOLS[wireProtocolCode],
             static_cast<GATAS::AircraftCategory>(aircraftCategoryIdx),
             false,
             false,
@@ -391,15 +420,13 @@ public:
     // Absolute pressure altitude in metres at 1013.25 hPa. Never upload calculated pressure.
     static void serializeOwnshipPositionV3(etl::bit_stream_writer &writer,
                                           const GATAS::OwnshipPositionInfo &ownship,
-                                          etl::optional<GATAS::SelectedPressureAltitude> pressureAltitude)
+                                          etl::optional<float> pressureAltitude)
     {
         serializeOwnshipPosition(writer, ownship, DataType::AIRCRAFT_POSITION_REQUEST_V3);
         int16_t altitude = INT16_MIN;
-        if (pressureAltitude && pressureAltitude->method == GATAS::PressureSource::PressureSensor &&
-            std::isfinite(pressureAltitude->metres) &&
-            pressureAltitude->metres >= -32767.0f && pressureAltitude->metres <= 32767.0f)
+        if (pressureAltitude && *pressureAltitude > INT16_MIN && *pressureAltitude <= INT16_MAX)
         {
-            altitude = static_cast<int16_t>(std::round(pressureAltitude->metres));
+            altitude = static_cast<int16_t>(*pressureAltitude);
         }
         writer.write_unchecked(altitude, 16U);
         writer.write_unchecked(3U, 8U);
@@ -407,7 +434,7 @@ public:
 
     static size_t serializeOwnshipPositionV3(uint8_t *out, size_t outSize,
                                             const GATAS::OwnshipPositionInfo &ownship,
-                                            etl::optional<GATAS::SelectedPressureAltitude> pressureAltitude)
+                                            etl::optional<float> pressureAltitude)
     {
         const size_t rawSize = serializeOwnshipPositionSizeV3().items(1);
         if (outSize < serializeOwnshipPositionFramedSizeV3() || rawSize > MAX_COBS_FRAME_SIZE)
@@ -455,12 +482,13 @@ public:
         return getCOBSBufferSize(serializeOwnshipPositionSizeV2().items(1), true);
     }
 
-    static void serializeAircraftConfigurationV2(etl::bit_stream_writer &writer, uint32_t gatasId, uint32_t icaoAddressSnap, const etl::span<uint32_t> &addresses, uint32_t gatasIp, uint32_t pinCode, GATAS::WifiMode wifiMode, uint8_t bootId, bool dirtyFlag)
+    static void serializeAircraftConfigurationV2(etl::bit_stream_writer &writer, uint32_t gatasId, uint32_t icaoAddressSnap, const etl::span<uint32_t> &addresses, uint32_t gatasIp, uint32_t pinCode, GATAS::WifiMode wifiMode, uint8_t bootId, bool dirtyFlag, bool privacy)
     {
         writer.write_unchecked(DataType(DataType::AIRCRAFT_CONFIGURATIONS_V2).get_value(), 8U);
         const uint8_t flags = (static_cast<uint8_t>(wifiMode) & AIRCRAFT_CONFIGURATION_WIFI_MODE_MASK)
-            | (dirtyFlag ? AIRCRAFT_CONFIGURATION_DIRTY_FLAG : 0U);
-        writer.write_unchecked(flags, 8U); // Bits 0-1: WiFi mode NC/AP/CLIENT; bit 2: dirty; bits 3-7: reserved
+            | (dirtyFlag ? AIRCRAFT_CONFIGURATION_DIRTY_FLAG : 0U)
+            | (privacy ? AIRCRAFT_CONFIGURATION_PRIVACY_FLAG : 0U);
+        writer.write_unchecked(flags, 8U); // Bits 0-1: WiFi mode NC/AP/CLIENT; bit 2: dirty; bit 3: privacy
         writer.write_unchecked(gatasId, 32U);
         writer.write_unchecked(gatasIp, 32U);
         writer.write_unchecked(icaoAddressSnap, 24U);
@@ -485,7 +513,7 @@ public:
         }
     }
 
-    static size_t serializeAircraftConfigurationV2(uint8_t *out, size_t outSize, uint32_t gatasId, uint32_t icaoAddressSnap, const etl::span<uint32_t> &addresses, uint32_t gatasIp, uint32_t pinCode, GATAS::WifiMode wifiMode, uint8_t bootId, bool dirtyFlag)
+    static size_t serializeAircraftConfigurationV2(uint8_t *out, size_t outSize, uint32_t gatasId, uint32_t icaoAddressSnap, const etl::span<uint32_t> &addresses, uint32_t gatasIp, uint32_t pinCode, GATAS::WifiMode wifiMode, uint8_t bootId, bool dirtyFlag, bool privacy)
     {
         const size_t rawSize = serializeAircraftConfigurationSizeV2().items(addresses.size());
         const size_t framedSize = serializeAircraftConfigurationFramedSizeV2(addresses.size());
@@ -496,7 +524,7 @@ public:
 
         uint8_t rawBuffer[MAX_COBS_FRAME_SIZE];
         etl::bit_stream_writer writer(rawBuffer, rawSize, etl::endian::big);
-        serializeAircraftConfigurationV2(writer, gatasId, icaoAddressSnap, addresses, gatasIp, pinCode, wifiMode, bootId, dirtyFlag);
+        serializeAircraftConfigurationV2(writer, gatasId, icaoAddressSnap, addresses, gatasIp, pinCode, wifiMode, bootId, dirtyFlag, privacy);
         return encodeCOBS(rawBuffer, rawSize, out, outSize, true);
     }
 

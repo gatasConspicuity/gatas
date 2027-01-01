@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../gdloverudp.hpp"
 
@@ -37,12 +37,21 @@ void GDLoverUDP::getConfigurationNoMutex(const Configuration &config)
             path.clear();
             etl::string_stream stream(path);
             stream << etl::make_string("defaultPorts/") << i;
-            int32_t p = config.valueByPath(GDL90OVERUDP_DEFAULT_PORT, NAME, path);
-            newPorts.insert(p);
+            const int32_t port = config.valueByPath(0, NAME, path);
+            if (port > 0 && port <= UINT16_MAX)
+            {
+                newPorts.insert(static_cast<uint16_t>(port));
+            }
         }
     }
 
-    for (char i = 0; i < GATAS_GDL90OVERUDP_MAX_CUSTOM_CLIENTS; i++)
+    // At least have one default port of 4000
+    if (newPorts.empty() && config.strValueByPath("", NAME, "defaultPorts").empty())
+    {
+        newPorts.insert(GDL90OVERUDP_DEFAULT_PORT);
+    }
+
+    for (uint8_t i = 0; i < GATAS_GDL90OVERUDP_MAX_CUSTOM_CLIENTS; i++)
     {
         path.clear();
         etl::string_stream stream(path);
@@ -113,7 +122,6 @@ GATAS::PostConstruct GDLoverUDP::postConstruct()
 
 void GDLoverUDP::foreFlightListener(void *arg, udp_pcb *pcb, pbuf *p, const ip_addr_t *remoteAddr, u16_t port)
 {
-    (void)arg;
     (void)pcb;
     (void)port;
     if (!p)
@@ -134,10 +142,21 @@ void GDLoverUDP::foreFlightListener(void *arg, udp_pcb *pcb, pbuf *p, const ip_a
         }
     }
 
-    auto buffer = static_cast<char *>(p->payload);
-    buffer[p->len] = 0;
+    // Discovery JSON is small. Leave room for extra fields and for TinyJson to
+    // parse a mutable, terminated copy even when the UDP payload spans pbufs.
+    constexpr uint16_t maxDiscoverySize = 128;
+    const uint16_t length = p->tot_len;
+    if (length == 0 || length > maxDiscoverySize)
+    {
+        return;
+    }
+    char buffer[maxDiscoverySize + 1];
+    if (pbuf_copy_partial(p, buffer, length, 0) != length)
+    {
+        return;
+    }
+    buffer[length] = '\0';
     json_t pool[4];
-    // GATAS_INFO(buffer);
     json_t const *root = json_create(buffer, pool, 4);
     if (!root)
     {
@@ -243,7 +262,7 @@ void GDLoverUDP::on_receive(const GATAS::AccessPointClientsMsg &msg)
 
 void GDLoverUDP::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 {
-    if (msg.moduleName == GDLoverUDP::NAME)
+    if (msg.appliesTo(GDLoverUDP::NAME))
     {
         getConfiguration(msg.config);
     }

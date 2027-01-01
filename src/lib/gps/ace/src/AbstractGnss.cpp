@@ -1,5 +1,5 @@
-#include <stdio.h>
-#include <inttypes.h>
+#include <cstdio>
+#include <cinttypes>
 
 #include "etl/string.h"
 #include "pico/stdlib.h"
@@ -64,7 +64,7 @@ GATAS::PostConstruct AbstractGnss::postConstruct()
 void AbstractGnss::start()
 {
     // Create the consumer before enabling the serial interrupt producer.
-    if (xTaskCreate(receiveTask, AbstractGnss::NAME.cbegin(), configMINIMAL_STACK_SIZE + 768, this, tskIDLE_PRIORITY + 3, &taskHandle) != pdPASS)
+    if (xTaskCreate(receiveTask, AbstractGnss::NAME.cbegin(), configMINIMAL_STACK_SIZE + 512, this, tskIDLE_PRIORITY + 3, &taskHandle) != pdPASS)
     {
         if (usePioSerial)
         {
@@ -116,7 +116,7 @@ void AbstractGnss::receiveTask(void *arg)
                 if (ABSTRACT_GNSS_MEASURE_SOFTPPS_LAG && abstractGnss->statistics.totalReceived % 10 == 0)
                 {
                     // Note: Using printf so it will show up in a release build as well
-                    // TODO: L76B we should check if the GGA or ZDA message is better on time
+                    // TODO: Quectel76 we should check if the GGA or ZDA message is better on time
                     printf("Software PPS lags %" PRIu32 "us behind\n", abstractGnss->softPPSlagUs);
                 }
             }

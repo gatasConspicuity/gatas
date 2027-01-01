@@ -3,7 +3,7 @@
 // #include "flarm_common.hpp"
 
 /* System. */
-#include <stdint.h>
+#include <cstdint>
 #include <algorithm>
 
 ///* PICO. */
@@ -19,7 +19,7 @@
 #include "ace/basemodule.hpp"
 #include "ace/messages.hpp"
 #include "ace/coreutils.hpp"
-#include "ace/datasourcetimestatstable.hpp"
+#include "ace/protocoltimestatstable.hpp"
 
 class Flarm2024 : public BaseModule, public etl::message_router<Flarm2024, GATAS::RadioRxManchesterMsg, GATAS::RadioTxPositionRequestMsg>
 {
@@ -38,7 +38,7 @@ private:
         uint32_t messageTypeNot0x02 = 0;
     } statistics;
 
-    GATAS::DataSourceTimeStatsTable<2> datasourceTimeStats;
+    GATAS::ConspicuityProtocolTimeStatsTable<2> protocolTimeStats;
 
     const GATAS::OwnshipState &ownshipState;
     GATAS::Config::GaTasConfiguration gaTasConfiguration;
@@ -48,8 +48,9 @@ public:
     static constexpr const etl::string_view NAME = "Flarm";
     Flarm2024(etl::imessage_bus &bus, const Configuration &config, const GATAS::OwnshipState &ownshipState_) : BaseModule(bus, NAME), ownshipState(ownshipState_)
     {
-        uint32_t di = config.valueByPath(DEFAULT_IGNORE_DISTANCE, NAME, "distanceIgnore");
-        distanceIgnore = etl::clamp(di, static_cast<uint32_t>(0), MAX_IGNORE_DISTANCE);
+        const int32_t configuredDistance = config.valueByPath(DEFAULT_IGNORE_DISTANCE, NAME, "distanceIgnore");
+        distanceIgnore = static_cast<uint32_t>(etl::clamp(configuredDistance, int32_t{0},
+                                                          static_cast<int32_t>(MAX_IGNORE_DISTANCE)));
         gaTasConfiguration = config.gaTasConfig();
     }
 

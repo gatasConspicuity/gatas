@@ -1,4 +1,4 @@
-#include <stdint.h>
+#include <cstdint>
 #include "pico/stdlib.h"
 
 #include "../ldpc.hpp"

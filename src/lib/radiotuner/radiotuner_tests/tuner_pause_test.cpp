@@ -34,6 +34,29 @@ namespace
     };
 }
 
+TEST_CASE("Replacing a TX mode with a disabled or invalid mode clears the TX schedule", "[config]")
+{
+    ResetMocks reset;
+    CoreUtils::init();
+    etl::message_bus<4> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    ownship.init(CoreUtils::sharedSpinLock());
+    RadioTunerTx transmitter(bus, config, ownship);
+    transmitter.currentZone = CountryRegulations::Zone::ZONE1;
+    GATAS::ProtocolConfig protocol{GATAS::ConspicuityProtocol::FLARM, GATAS::ProtocolMode::TX};
+    etl::span<GATAS::ProtocolConfig> protocols(&protocol, 1);
+    const char *mode = GENERATE(Catch::Generators::as<const char *>(), nullptr, "", "OFF", "RT", "T", "RX_T");
+    transmitter.assignProtocols(protocols);
+    REQUIRE_FALSE(transmitter.protocolTxEvents.empty());
+    protocol.mode = GATAS::stringToProtocolMode(mode);
+    REQUIRE(protocol.mode == GATAS::ProtocolMode::OFF);
+    REQUIRE_FALSE(protocol.isRx());
+    REQUIRE_FALSE(protocol.isTx());
+    transmitter.assignProtocols(protocols);
+    REQUIRE(transmitter.protocolTxEvents.empty());
+}
+
 TEST_CASE("Timed out tuner pauses release delayed workers", "[pause]")
 {
     const bool rx = GENERATE(true, false);
@@ -57,12 +80,12 @@ TEST_CASE("Timed out tuner pauses release delayed workers", "[pause]")
     }
     else
     {
-        GATAS::DataSourceConfig protocol{GATAS::DataSource::OGN, GATAS::DataSourceMode::RX_TX};
-        transmitter.assignDataSources(etl::span<GATAS::DataSourceConfig>(&protocol, 1));
+        GATAS::ProtocolConfig protocol{GATAS::ConspicuityProtocol::OGN, GATAS::ProtocolMode::RX_TX};
+        transmitter.assignProtocols(etl::span<GATAS::ProtocolConfig>(&protocol, 1));
         REQUIRE(xTaskNotifyCalled);
         REQUIRE(xTaskNotifyulValue == RadioTunerRx::UNBLOCK);
-        REQUIRE(transmitter.dataSourceTxEvents.empty());
-        REQUIRE(transmitter.configuredDatasources.empty());
+        REQUIRE(transmitter.protocolTxEvents.empty());
+        REQUIRE(transmitter.configuredProtocols.empty());
     }
     const uint32_t block = RadioTunerRx::BLOCK;
     const uint32_t unblock = xTaskNotifyulValue;
@@ -98,20 +121,60 @@ TEST_CASE("RX configuration changes require a successful pause", "[pause][config
         {
             auto config = MockConfig::gaTasConfig();
             config.protocols.clear();
-            config.protocols.push_back({GATAS::DataSource::FANET, GATAS::DataSourceMode::RX_TX});
+            config.protocols.push_back({GATAS::ConspicuityProtocol::FANET, GATAS::ProtocolMode::RX_TX});
             return config;
         }
     } changed(bus);
     GATAS::OwnshipState ownship;
     ownship.init(CoreUtils::sharedSpinLock());
     RadioTunerRx receiver(bus, original, ownship);
-    const auto ogn = static_cast<uint8_t>(GATAS::DataSource::OGN);
+    const auto ogn = GATAS::radioProtocolIndex(GATAS::ConspicuityProtocol::OGN);
     receiver.slotReceive[ogn] = 7;
     mockEventWaitMask = pauseSucceeds ? UINT32_MAX : 0;
     receiver.on_receive(GATAS::ConfigUpdatedMsg{changed, Configuration::NAME});
-    REQUIRE(receiver.configuredDatasources.size() == 1);
-    REQUIRE(receiver.configuredDatasources.front().dataSource ==
-            (pauseSucceeds ? GATAS::DataSource::FANET : GATAS::DataSource::OGN));
+    REQUIRE(receiver.configuredProtocols.size() == 1);
+    REQUIRE(receiver.configuredProtocols.front().protocol ==
+            (pauseSucceeds ? GATAS::ConspicuityProtocol::FANET : GATAS::ConspicuityProtocol::OGN));
     REQUIRE(receiver.slotReceive[ogn] == (pauseSucceeds ? 0 : 7));
     REQUIRE(xTaskNotifyulValue == RadioTunerRx::UNBLOCK);
+}
+
+TEST_CASE("TX retry preserves earlier deadlines and honors each HDR window", "[timing]")
+{
+    ResetMocks reset;
+    CoreUtils::init();
+    time_us_Value = 0;
+    CoreUtils::setPPS(0);
+    etl::message_bus<4> bus;
+    MockConfig config(bus);
+    GATAS::OwnshipState ownship;
+    ownship.init(CoreUtils::sharedSpinLock());
+    RadioTunerTx transmitter(bus, config, ownship);
+    const auto slots = CountryRegulations::getProtocolTxTimings(
+        CountryRegulations::Zone::ZONE1, GATAS::ConspicuityProtocol::ADSL_O_BAND_HDR);
+    REQUIRE(slots.size() == 2);
+
+    const auto index = GENERATE(0, 1);
+    const auto insideWindow = GENERATE(false, true);
+    const uint32_t milliseconds = insideWindow ? (index == 0 ? 500 : 250) : (index == 0 ? 250 : 500);
+    time_us_Value = milliseconds * 1000;
+    const uint32_t now = CoreUtils::timeUs32();
+    transmitter.protocolTxEvents.push_back({&slots[index], now});
+    transmitter.protocolTxEvents.push_back({&slots[1 - index], now + 20'000});
+    notifications[0] = 0;
+    notificationCount = 1;
+    notificationIndex = 0;
+    mockTaskNotifyWaitHook = deliverNotifications;
+
+    REQUIRE_THROWS_AS(transmitter.radioTuneTask(), StopWorker);
+    CHECK(resumedDelay == TASK_DELAY_MS(20));
+    CHECK(transmitter.protocolTxEvents[1].atTime == now + 20'000);
+    if (insideWindow)
+    {
+        CHECK(transmitter.protocolTxEvents[0].atTime != now + 50'000);
+    }
+    else
+    {
+        CHECK(transmitter.protocolTxEvents[0].atTime == now + 50'000);
+    }
 }

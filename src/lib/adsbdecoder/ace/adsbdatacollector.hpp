@@ -9,137 +9,259 @@
 #include "etl/string_utilities.h"
 
 #include "cpr.hpp"
-#include "iaddresscache.hpp"
 
+// All decoded fields and update state for one ICAO address on one feed.
 struct AdsbCombinedDataStatus
 {
-    uint32_t icao; // ICAO address
-    GATAS::CallSign callSign;
-    uint8_t messageStatus; // How complete this message is
-    uint32_t lastSeen;
-
-    // Data from ADSB
-    uint16_t velocity;          // Non decoded Ground speed in knots
-    uint8_t category;           // category
-    int16_t squawk;             // Mode A squawk, -1 when unknown
-    int16_t heading;            // Heading in degrees
-    int32_t ellipseHeight;        // Altitude in meter
+    uint32_t lastSeenSeconds; // Monotonic seconds since boot
+    int32_t reportedAltitudeMetres;
+    int32_t pressureAlt = GATAS::INVALID_BARO_ALTITUDE; // Standard pressure altitude in metres
     int32_t raw_even_latitude;  // Non decoded latitude  even
     int32_t raw_even_longitude; // Non decoded longitude even
     int32_t raw_odd_latitude;   // Non decoded latitude   odd
     int32_t raw_odd_longitude;  // Non decoded longitude  odd
-    int16_t baro_gnss_diff;     // Difference between barometric altitude and GNSS altitude
     float lat;                  // lat
     float lon;                  // lon
-    int16_t vert_rate;          // Vertical Rate
-    bool airborne;              // true when airplane is airborne
-    bool evict;                 // When set to true, the aircraft needs to be removed from cache in the next evict cycle
+    GATAS::CallSign callSign;
+    etl::optional<int16_t> gnssMinusBaroMetres;
+    uint16_t velocity;          // Ground speed in knots
+    int16_t squawk;             // Mode A squawk, -1 when unknown
+    int16_t heading;            // Heading in degrees
+    int16_t verticalRateFpm;    // Last available signed rate in ft/min
+    int16_t positionRssiDbm = INT16_MIN;
+    uint8_t messageStatus; // How complete this message is
+    GATAS::AircraftCategory category = GATAS::AircraftCategory::UNKNOWN;
+    GATAS::TrafficIngress positionIngress = GATAS::TrafficIngress::Unknown;
+    uint8_t pressureAltAgeSeconds = 0; // Whole second boundaries crossed as of lastSeenSeconds
+    uint8_t flags = 0;
 
-    ~AdsbCombinedDataStatus() = default;
+    static constexpr uint8_t ALTITUDE_IS_PRESSURE = 1 << 0;
+    static constexpr uint8_t EVICT = 1 << 1;
 
-    AdsbCombinedDataStatus() = delete;
+    static constexpr uint32_t US_PER_SECOND = 1'000'000;
+    static constexpr uint8_t MAX_PRESSURE_AGE_SECONDS = 5;
 
-    // Constructor with icao for search functions.
-    AdsbCombinedDataStatus(uint32_t icao_)
-        : icao(icao_), callSign(""), messageStatus(0), lastSeen(0),
-          velocity(0.0f), category(0), squawk(-1), heading(0), ellipseHeight(0), raw_even_latitude(0),
-          raw_even_longitude(0), raw_odd_latitude(0), raw_odd_longitude(0), baro_gnss_diff(0),
-          lat(0.0f), lon(0.0f), vert_rate(0.0f), airborne(false), evict(false)
+    AdsbCombinedDataStatus(uint32_t nowSeconds, GATAS::TrafficIngress ingress)
+        : lastSeenSeconds(nowSeconds), reportedAltitudeMetres(0), raw_even_latitude(0),
+          raw_even_longitude(0), raw_odd_latitude(0), raw_odd_longitude(0),
+          lat(0.0f), lon(0.0f), callSign(""), velocity(0), squawk(-1), heading(0), verticalRateFpm(0),
+          messageStatus(0), positionIngress(ingress)
     {
     }
 
-    // Constructor with icao and lastSeen parameters
-    AdsbCombinedDataStatus(uint32_t icao_, uint32_t lastSeen_)
-        : icao(icao_), callSign(""), messageStatus(0), lastSeen(lastSeen_),
-          velocity(0.0f), category(0), squawk(-1), heading(0), ellipseHeight(0), raw_even_latitude(0),
-          raw_even_longitude(0), raw_odd_latitude(0), raw_odd_longitude(0), baro_gnss_diff(0),
-          lat(0.0f), lon(0.0f), vert_rate(0.0f), airborne(false), evict(false)
+    int32_t ellipseHeight() const
     {
-    }
-
-};
-
-/**
- * Performance measurements calling the start method:
- * flat map took 16us
- * unordered_map takes 5us
- * EVICT_TIME_US should not be below 2'000'000
- */
-template <size_t SIZE, int32_t EVICT_TIME_US>
-class AdsbDataCollector
-{
-    static constexpr uint8_t HAS_POSITION_ODD = 1 << 0;                    //
-    static constexpr uint8_t HAS_POSITION_EVEN = 1 << 1;                   //
-    static constexpr uint8_t HAS_HEADING = 1 << 2;                         //
-    static constexpr uint8_t HAS_VELOCITY = 1 << 3;
-    static constexpr uint8_t HAS_ALTITUDE = 1 << 4; //
-    static constexpr uint8_t HAS_POSITION_UPDATED = 1 << 5;
-    static constexpr uint8_t NOT_HAS_POSITION_UPDATED = static_cast<uint8_t>(~HAS_POSITION_UPDATED);
-    static constexpr uint8_t CHECK_HAS_CALLSIGN = 1 << 6;
-    static constexpr uint8_t VALID_MASK = HAS_POSITION_ODD | HAS_POSITION_EVEN | HAS_HEADING | HAS_VELOCITY | HAS_ALTITUDE | HAS_POSITION_UPDATED;
-
-    static constexpr uint32_t CLEAR_UP_SIZE = (SIZE * 90) / 100;
-
-private:
-    etl::unordered_map<uint32_t, AdsbCombinedDataStatus, SIZE, SIZE> cache;
-
-
-    void decodePCR(bool fflag)
-    {
-        // only when all positions are in AND updated the decodeCPR is ran
-        if ((currentDataStatus->messageStatus & (HAS_POSITION_ODD | HAS_POSITION_EVEN)) == (HAS_POSITION_ODD | HAS_POSITION_EVEN))
+        if ((flags & ALTITUDE_IS_PRESSURE) == 0)
         {
-            currentDataStatus->messageStatus |= HAS_POSITION_UPDATED;
-            decodeCPR(fflag,
-                      currentDataStatus->raw_even_latitude, currentDataStatus->raw_even_longitude,
-                      currentDataStatus->raw_odd_latitude, currentDataStatus->raw_odd_longitude,
-                      &currentDataStatus->lat, &currentDataStatus->lon);
+            return reportedAltitudeMetres;
+        }
+        if (gnssMinusBaroMetres)
+        {
+            return reportedAltitudeMetres + *gnssMinusBaroMetres;
+        }
+        // Without the reported difference, approximate MSL with pressure altitude.
+        return reportedAltitudeMetres + CoreUtils::egmGeoidOffset(lat, lon);
+    }
+
+    bool shouldEvict() const
+    {
+        return (flags & EVICT) != 0;
+    }
+
+    void markForEviction()
+    {
+        flags |= EVICT;
+    }
+
+    void updateLastSeen(uint32_t nowSeconds)
+    {
+        const uint32_t elapsed = nowSeconds - lastSeenSeconds;
+        pressureAltAgeSeconds += etl::min<uint32_t>(elapsed, UINT8_MAX - pressureAltAgeSeconds);
+        lastSeenSeconds = nowSeconds;
+    }
+
+    // Check the age of the pressure sample independently of the most recent frame.
+    int32_t pressureAltitudeAt(uint64_t nowUs) const
+    {
+        const uint64_t sampleSecond = lastSeenSeconds - pressureAltAgeSeconds;
+        const uint64_t deadlineUs = (sampleSecond + MAX_PRESSURE_AGE_SECONDS) * US_PER_SECOND;
+        return nowUs <= deadlineUs ? pressureAlt : GATAS::INVALID_BARO_ALTITUDE;
+    }
+
+    void updatePressureAltitude(int32_t metres)
+    {
+        pressureAlt = metres;
+        pressureAltAgeSeconds = 0;
+        messageStatus |= HAS_ALTITUDE;
+        reportedAltitudeMetres = metres;
+        flags |= ALTITUDE_IS_PRESSURE;
+    }
+
+    void updateGnssAltitude(int32_t metres)
+    {
+        messageStatus |= HAS_ALTITUDE;
+        reportedAltitudeMetres = metres;
+        flags &= static_cast<uint8_t>(~ALTITUDE_IS_PRESSURE);
+    }
+
+    void updateCallsign(const GATAS::IcaoAddress &flight, GATAS::AircraftCategory newCategory)
+    {
+        category = newCategory;
+        if (!(messageStatus & HAS_CALLSIGN))
+        {
+            messageStatus |= HAS_CALLSIGN;
+            callSign = flight;
+            etl::trim_whitespace(callSign);
         }
     }
 
-    AdsbCombinedDataStatus *currentDataStatus = nullptr;
+    void updateSquawk(uint16_t newSquawk)
+    {
+        squawk = static_cast<int16_t>(newSquawk);
+    }
+
+    bool updateRawOdd(uint32_t raw_latitude, uint32_t raw_longitude, int16_t rssiDbm)
+    {
+        messageStatus |= HAS_POSITION_ODD;
+        raw_odd_latitude = raw_latitude;
+        raw_odd_longitude = raw_longitude;
+        return updatePosition(true, rssiDbm);
+    }
+
+    bool updateRawEven(uint32_t raw_latitude, uint32_t raw_longitude, int16_t rssiDbm)
+    {
+        messageStatus |= HAS_POSITION_EVEN;
+        raw_even_latitude = raw_latitude;
+        raw_even_longitude = raw_longitude;
+        return updatePosition(false, rssiDbm);
+    }
+
+    void updateVelocityHeading(uint16_t speedKnots, int16_t headingDegrees)
+    {
+        messageStatus |= HAS_HEADING | HAS_VELOCITY;
+        velocity = speedKnots;
+        heading = headingDegrees;
+    }
+
+    // Consume a complete position once, even if a later velocity frame completed it.
+    bool positionUpdatedAndValid()
+    {
+        if ((messageStatus & VALID_MASK) != VALID_MASK)
+        {
+            return false;
+        }
+        messageStatus &= static_cast<uint8_t>(~HAS_POSITION_UPDATED);
+        return true;
+    }
+
+private:
+    static constexpr uint8_t HAS_POSITION_ODD = 1 << 0;
+    static constexpr uint8_t HAS_POSITION_EVEN = 1 << 1;
+    static constexpr uint8_t HAS_HEADING = 1 << 2;
+    static constexpr uint8_t HAS_VELOCITY = 1 << 3;
+    static constexpr uint8_t HAS_ALTITUDE = 1 << 4;
+    static constexpr uint8_t HAS_POSITION_UPDATED = 1 << 5;
+    static constexpr uint8_t HAS_CALLSIGN = 1 << 6;
+    static constexpr uint8_t VALID_MASK = HAS_POSITION_ODD | HAS_POSITION_EVEN | HAS_HEADING | HAS_VELOCITY | HAS_ALTITUDE | HAS_POSITION_UPDATED;
+
+    // Decode the CPR pair using the most recently received half and its signal strength.
+    bool updatePosition(bool fflag, int16_t rssiDbm)
+    {
+        constexpr uint8_t hasBothPositions = HAS_POSITION_ODD | HAS_POSITION_EVEN;
+        if ((messageStatus & hasBothPositions) != hasBothPositions)
+        {
+            return false;
+        }
+        if (const auto position = decodeCPR(fflag, raw_even_latitude, raw_even_longitude,
+                                           raw_odd_latitude, raw_odd_longitude))
+        {
+            lat = position->lat;
+            lon = position->lon;
+            positionRssiDbm = rssiDbm;
+            messageStatus |= HAS_POSITION_UPDATED;
+            return true;
+        }
+        return false;
+    }
+};
+
+// Fixed-capacity storage for the per-aircraft records. EVICT_TIME_US should exceed two seconds.
+template <size_t SIZE, int32_t EVICT_TIME_US>
+class AdsbDataCollector
+{
+    static constexpr uint32_t CLEAR_UP_SIZE = (SIZE * 90) / 100;
+    static constexpr uint32_t EVICT_SECONDS = EVICT_TIME_US / AdsbCombinedDataStatus::US_PER_SECOND;
+
+private:
+    etl::unordered_map<GATAS::AircraftAddress, AdsbCombinedDataStatus, SIZE, SIZE> cache;
+    uint32_t fullCount = 0;
 
 public:
-    AdsbDataCollector() : currentDataStatus(nullptr) {}
-
     void clear()
     {
         cache.clear();
     }
-    bool start(uint32_t address, uint32_t usTime)
+
+    // Borrow the record only while holding the decoder mutex. Clearing or evicting
+    // the entry invalidates the pointer. Reject competing feeds and new addresses
+    // that cannot fit by returning nullptr.
+    [[nodiscard]] AdsbCombinedDataStatus *start(GATAS::AircraftAddress address, GATAS::TrafficIngress ingress, uint64_t usTime)
     {
-        auto itf = cache.find(address);
-        if (itf != cache.end())
+        const auto nowSeconds = static_cast<uint32_t>(usTime / AdsbCombinedDataStatus::US_PER_SECOND);
+        const auto entry = cache.find(address);
+        if (entry != cache.end())
         {
-            currentDataStatus = &itf->second;
-            currentDataStatus->lastSeen = usTime;
-            return true;
+            auto &aircraft = entry->second;
+            const bool otherFeed = aircraft.positionIngress != GATAS::TrafficIngress::Unknown &&
+                                   aircraft.positionIngress != ingress;
+            if (otherFeed && nowSeconds - aircraft.lastSeenSeconds <= EVICT_SECONDS)
+            {
+                return nullptr;
+            }
+
+            // After a feed switch, never combine CPR halves, velocity or RSSI across sources.
+            if (otherFeed || aircraft.shouldEvict())
+            {
+                aircraft = AdsbCombinedDataStatus{nowSeconds, ingress};
+            }
+            else
+            {
+                aircraft.updateLastSeen(nowSeconds);
+                aircraft.positionIngress = ingress;
+            }
+            return &aircraft;
         }
 
-        if (!cache.full()) {
-            auto [iti, inserted] = cache.insert({address, AdsbCombinedDataStatus{address, usTime}});
+        if (!cache.full())
+        {
+            auto [it, inserted] = cache.insert({address, AdsbCombinedDataStatus{nowSeconds, ingress}});
             if (inserted)
             {
-                currentDataStatus = &iti->second;
+                return &it->second;
             }
-            return inserted;
         }
 
-        return false;
+        ++fullCount;
+        return nullptr;
     }
 
-    void evictOldEntries(uint32_t usTime)
+    // Cumulative capacity rejections for Monitor, excluding competing feeds.
+    uint32_t fullRejections() const
     {
+        return fullCount;
+    }
 
+    void evictOldEntries(uint64_t usTime)
+    {
         constexpr int32_t EVICT_TIME_MINIMUM = 2'000'000; // Expected to have at least every second an update from ADSB
         int32_t evictTime = EVICT_TIME_US;
         while ((cache.size() > CLEAR_UP_SIZE) && evictTime > EVICT_TIME_MINIMUM)
         {
             for (auto it = cache.cbegin(); it != cache.cend();)
             {
-                if (it->second.evict || (-CoreUtils::usToReferenceRaw(it->second.lastSeen, usTime) > evictTime))
+                const auto lastSeenUs = uint64_t{it->second.lastSeenSeconds} * AdsbCombinedDataStatus::US_PER_SECOND;
+                if (it->second.shouldEvict() || usTime - lastSeenUs > static_cast<uint32_t>(evictTime))
                 {
-                    // printf("Evict: icao:%06X lastSee:%ld usTime:%ld, diff:%ld\n", it->second.icao, it->second.lastSeen, usTime, CoreUtils::usFromReference(it->second.lastSeen, usTime));
               //      printf(".");
                     it = cache.erase(it);
                 }
@@ -155,97 +277,18 @@ public:
 
     void dump()
     {
-        auto usTime = CoreUtils::timeUs32Raw();
+        const auto nowSeconds = CoreUtils::monotonic() / AdsbCombinedDataStatus::US_PER_SECOND;
         for (const auto &entry : cache)
         {
-            const auto &data = entry.second; // Access the value part of the pair
-            printf("icao:%06X status:%02X elsapsed:%06d address:%s gnssAltitude: %d\n", data.icao, data.messageStatus, CoreUtils::usToReferenceRaw(data.lastSeen, usTime) / 1000, data.icaoAddress.c_str(), data.ellipseHeight);
+            const auto &data = entry.second;
+            printf("icao:%06X status:%02X elapsedSeconds:%lu gnssAltitude: %ld\n",
+                   static_cast<unsigned>(entry.first), static_cast<unsigned>(data.messageStatus),
+                   static_cast<unsigned long>(nowSeconds - data.lastSeenSeconds), static_cast<long>(data.ellipseHeight()));
         }
     }
 
     size_t size() const
     {
         return cache.size();
-    }
-
-    inline AdsbCombinedDataStatus &current()
-    {
-        return *currentDataStatus;
-    }
-
-    void updateAltitude(int32_t altitude)
-    {
-        currentDataStatus->messageStatus |= HAS_ALTITUDE;
-        currentDataStatus->ellipseHeight = altitude + currentDataStatus->baro_gnss_diff;
-    }
-
-    void updateGnssAltitude(int32_t altitude)
-    {
-        currentDataStatus->messageStatus |= HAS_ALTITUDE;
-        currentDataStatus->ellipseHeight = altitude;
-    }
-
-    void updateCallsign(const GATAS::IcaoAddress &flight, uint8_t aircraft_type)
-    {
-        (void)flight;
-        if (!(currentDataStatus->messageStatus & CHECK_HAS_CALLSIGN))
-        {
-            currentDataStatus->messageStatus |= CHECK_HAS_CALLSIGN;
-            currentDataStatus->callSign = flight;
-            etl::trim_whitespace(currentDataStatus->callSign);
-            currentDataStatus->category = aircraft_type;
-        }
-    }
-
-    void updateSquawk(uint16_t squawk)
-    {
-        currentDataStatus->squawk = static_cast<int16_t>(squawk);
-    }
-
-    void updateRawOdd(uint32_t raw_latitude, uint32_t raw_longitude)
-    {
-        currentDataStatus->messageStatus |= HAS_POSITION_ODD;
-        currentDataStatus->raw_odd_latitude = raw_latitude;
-        currentDataStatus->raw_odd_longitude = raw_longitude;
-        decodePCR(true);
-    }
-
-    void updateRawEven(uint32_t raw_latitude, uint32_t raw_longitude)
-    {
-        currentDataStatus->messageStatus |= HAS_POSITION_EVEN;
-        currentDataStatus->raw_even_latitude = raw_latitude;
-        currentDataStatus->raw_even_longitude = raw_longitude;
-        decodePCR(false);
-    }
-
-    void updateAirborne(bool airborne)
-    {
-        currentDataStatus->airborne = airborne;
-    }
-
-    void updateHeading(int16_t heading)
-    {
-        currentDataStatus->messageStatus |= HAS_HEADING;
-        currentDataStatus->heading = heading;
-    }
-
-    void updateVelocityHeadingBaroDiff(uint16_t velocity, int16_t vert_rate, int16_t heading, int16_t baro_gnss_diff)
-    {
-        currentDataStatus->messageStatus |= HAS_HEADING | HAS_VELOCITY;
-        currentDataStatus->velocity = velocity;
-        currentDataStatus->vert_rate = vert_rate;
-        currentDataStatus->heading = heading;
-        currentDataStatus->baro_gnss_diff = baro_gnss_diff;
-    }
-
-    bool positionUpdatedAndValid()
-    {
-        if ((currentDataStatus->messageStatus & VALID_MASK) == VALID_MASK)
-        {
-            currentDataStatus->messageStatus &= NOT_HAS_POSITION_UPDATED;
-            return true;
-        }
-
-        return false;
     }
 };

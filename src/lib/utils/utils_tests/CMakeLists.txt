@@ -86,7 +86,6 @@ endforeach()
 # Only these transport tests use raw-lwIP mocks that assert lock ownership.
 add_executable(tcpclient_test
     tcpclient_test.cpp
-    ../../airconnect/ace/src/airconnect.cpp
     ../../core/ace/src/basemodule.cpp
     ../../core/ace/src/coreutils.cpp
     ../../core/ace/src/models.cpp)

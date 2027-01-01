@@ -40,12 +40,10 @@ After dispatch, Config clears the pending action if it still matches the action
 it executed. A different action queued during execution remains pending. If Save
 cannot acquire the configuration mutex, it remains pending for a later tick.
 
-`saveToFlash()` checks store capacities, serializes a clean image into the volatile
-store, writes it to persistent flash and verifies the complete readback. An
-unchanged image avoids another flash write. A failed write restores the dirty
-flag in retained RAM. It then publishes
-`ConfigUpdatedMsg{*this, Configuration::NAME}`. A busy configuration mutex skips
-the save for that tick, leaving the action pending for a later tick.
+`saveToFlash()` checks the retained INI image size against flash capacity. If the
+bytes differ, it writes the image and compares the stored bytes with the retained
+image. It clears the dirty flag on success, sets it on failure, and publishes
+`ConfigUpdatedMsg{*this, Configuration::NAME}` in either case.
 
 USB boot does not implicitly save changes. Restart uses the existing retained
 RAM configuration, including the latest BLE aircraft selection. Flash-write
@@ -69,13 +67,13 @@ Relevant decoded fields are:
 | Offset | Size | Value |
 | --- | --- | --- |
 | 0 | 1 | `AIRCRAFT_CONFIGURATIONS_V2` = 5 |
-| 1 | 1 | FLAGS: bits 0–1 encode WiFi mode (NC/AP/CLIENT); bit 2 (`0x04`) is dirty; bits 3–7 are reserved. |
+| 1 | 1 | FLAGS: bits 0–1 encode WiFi mode (NC/AP/CLIENT); bit 2 (`0x04`) is dirty; bit 3 (`0x08`) is privacy. Bits 4–7 are zero. |
 | 13 | 3 | Major, minor and bugfix version bytes derived from the build's Git tag. Builds without a usable version tag report `0.0.0`. |
 | 16 | 1 | 8-bit boot ID owned by GatasConnect. |
 
-GatasConnect increments its boot ID in `postConstruct()`;
-The serializer currently does not use the build-derived version constants for
-the ID is stored in uninitialized RAM, can wrap through zero and can repeat.
+The [serializer](../src/lib/core/ace/binarymessages.hpp) writes the build version at offsets 13–15.
+GatasConnect increments the separate boot ID in `postConstruct()`. The ID is stored
+in uninitialized RAM and can repeat when the 8-bit counter wraps.
 It is not a globally unique identifier or an authentication token.
 
 GatasConnect copies dirty state through `Configuration::isDirty()` during

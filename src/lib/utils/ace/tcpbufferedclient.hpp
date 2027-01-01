@@ -71,13 +71,14 @@ public:
         : Base(receiveBuffer, cb, delimiters),
           client(ipPort,
                  TcpClient::ReceiveHandler::create<TcpBufferedClient, &TcpBufferedClient::handleIncommingData>(*this),
-                 TcpClient::SentHandler::create<TcpBufferedClient, &TcpBufferedClient::handleSendData>(*this))
+                 TcpClient::SentHandler::create<TcpBufferedClient, &TcpBufferedClient::handleSendData>(*this),
+                 TcpClient::ConnectHandler::create<TcpBufferedClient, &TcpBufferedClient::handleConnection>(*this))
     {
     }
 
-    void start()
+    bool start()
     {
-        client.start();
+        return client.start();
     }
     void stop()
     {
@@ -127,6 +128,15 @@ public:
     }
 
 private:
+    void handleConnection(bool connected)
+    {
+        if (connected)
+        {
+            // A new connection must never finish a line from the previous stream.
+            this->receiveBufferPointer = 0;
+        }
+    }
+
     void handleIncommingData(etl::span<uint8_t> data)
     {
         this->onRawData(data);

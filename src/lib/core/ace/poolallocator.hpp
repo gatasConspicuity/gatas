@@ -11,6 +11,10 @@
 #include <cstddef> // For max_alignas_t
 #include <cstring>
 
+#ifdef GATAS_TEST_POOL_EXHAUSTION
+#include "poolexhaustion.hpp"
+#endif
+
 template <typename Pool, typename T>
 class PoolOwnedPtr
 {
@@ -118,6 +122,14 @@ struct PoolWrapper
 
     void *allocate()
     {
+        // ETL can assert on exhaustion. The caller handles a missing block.
+        if (pool.full())
+        {
+#ifdef GATAS_TEST_POOL_EXHAUSTION
+            PoolExhaustionTest::observed.fetch_add(1, std::memory_order_relaxed);
+#endif
+            return nullptr;
+        }
         block_t *b = pool.allocate();
         return b ? static_cast<void *>(b->data) : nullptr;
     }
@@ -204,6 +216,13 @@ public:
         return realloc_impl<0>(ptr, newSize);
     }
 
+    template <size_t I>
+    size_t blocksUsed() const
+    {
+        SemaphoreGuard lock(portMAX_DELAY, mutex);
+        return etl::get<I>(pools).pool.size();
+    }
+
     // Test helper
     template <size_t I>
     bool owns_pool(const void *ptr) const
@@ -277,7 +296,7 @@ private:
                 }
                 else
                 {
-                    void *newPtr = alloc(newSize);
+                    void *newPtr = alloc_impl<0>(newSize);
                     if (!newPtr)
                     {
                         GATAS_WARN("Realloc full");

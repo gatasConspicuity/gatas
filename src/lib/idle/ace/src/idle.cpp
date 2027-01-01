@@ -6,8 +6,11 @@
 
 void Idle::start()
 {
-    if (xTaskCreate(idleTask, Idle::NAME.cbegin(), configMINIMAL_STACK_SIZE + 1024, this, tskIDLE_PRIORITY + 6, &taskHandle) != pdPASS)
+    // Changed from 512 to 768 after a Stack OVerflow 15 Dec 2026
+    // Changed from 768 to 896 after a Stack OVerflow 25 Dec 2026
+    if (xTaskCreate(idleTask, Idle::NAME.cbegin(), configMINIMAL_STACK_SIZE + 896, this, tskIDLE_PRIORITY + 6, &taskHandle) != pdPASS)
     {
+        // NOTE: This fails when the task creation fails
         cancel_repeating_timer(&timer);
         BaseModule::setModuleStatus(NAME, GATAS::PostConstruct::TASK_ERROR);
         return;
@@ -84,7 +87,7 @@ void Idle::getData(etl::string_stream &stream, const etl::string_view path) cons
 
 GATAS::PostConstruct Idle::postConstruct()
 {
-    if (!add_repeating_timer_ms(1000 / 8, Idle::blinkCb, this, &timer))
+    if (ledStatusIndicatorPin >= 0 && !add_repeating_timer_ms(1000 / 8, Idle::blinkCb, this, &timer))
     {
         return GATAS::PostConstruct::TIMER_ERROR;
     }

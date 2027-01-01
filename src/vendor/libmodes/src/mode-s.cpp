@@ -8,15 +8,56 @@
 
 #define MODE_S_ICAO_CACHE_TTL 60 // Time to live of cached addresses.
 
-static uint16_t maglut[129 * 129 * 2];
-static int maglut_initialized = 0;
+static constexpr int MAGLUT_SIDE = 129; // Absolute I and Q values range from 0 to 128.
+
+static constexpr uint16_t scaledMagnitude(int i, int q)
+{
+  if (i == 0 && q == 0)
+  {
+    return 0;
+  }
+
+  // Use 24 fractional bits in Newton's square-root calculation. Starting at
+  // i + q puts the estimate within a factor of sqrt(2) of the root.
+  constexpr uint64_t scale = uint64_t{1} << 24;
+  const uint64_t squared = (i * i + q * q) * scale * scale;
+  uint64_t root = (i + q) * scale;
+  for (int step = 0; step < 5; ++step)
+  {
+    root = (root + squared / root) / 2;
+  }
+
+  // Keep the original float square-root rounding before scaling by 360.
+  const float magnitude = (static_cast<float>(root) / scale) * 360.0f;
+  const auto whole = static_cast<uint16_t>(magnitude);
+  return whole + (magnitude - whole >= 0.5f);
+}
+
+static constexpr auto makeMagnitudeLookup()
+{
+  struct
+  {
+    uint16_t values[MAGLUT_SIDE][MAGLUT_SIDE];
+  } table{};
+  for (int i = 0; i < MAGLUT_SIDE; ++i)
+  {
+    for (int q = 0; q <= i; ++q)
+    {
+      const auto magnitude = scaledMagnitude(i, q);
+      table.values[i][q] = magnitude;
+      table.values[q][i] = magnitude;
+    }
+  }
+  return table;
+}
+
+// Keep the precomputed I/Q magnitudes in read-only flash on Pico.
+static constexpr auto maglut = makeMagnitudeLookup();
 
 // =============================== Initialization ===========================
 
 void mode_s_init(mode_s_t *self)
 {
-  int i, q;
-
   self->fix_errors = 1;
   self->check_crc = 1;
   self->aggressive = 0;
@@ -24,24 +65,6 @@ void mode_s_init(mode_s_t *self)
   // Allocate the ICAO address cache. We use two uint32_t for every entry
   // because it's a addr / timestamp pair for every entry
   memset(self->icao_cache, 0, sizeof(self->icao_cache));
-
-  // Populate the I/Q -> Magnitude lookup table. It is used because sqrt or
-  // round may be expensive and may vary a lot depending on the libc used.
-  //
-  // We scale to 0-255 range multiplying by 1.4 in order to ensure that every
-  // different I/Q pair will result in a different magnitude value, not losing
-  // any resolution.
-  if (!maglut_initialized)
-  {
-    for (i = 0; i <= 128; i++)
-    {
-      for (q = 0; q <= 128; q++)
-      {
-        maglut[i * 129 + q] = roundf(sqrtf(i * i + q * q) * 360);
-      }
-    }
-    maglut_initialized = 1;
-  }
 }
 
 // ===================== Mode S detection and decoding  =====================
@@ -63,7 +86,7 @@ void mode_s_init(mode_s_t *self)
 // Note: this function can be used with DF11 and DF17, other modes have the CRC
 // xored with the sender address as they are reply to interrogations, but a
 // casual listener can't split the address from the checksum.
-uint32_t mode_s_checksum_table[] = {
+const uint32_t mode_s_checksum_table[112] = {
     0x3935ea, 0x1c9af5, 0xf1b77e, 0x78dbbf, 0xc397db, 0x9e31e9, 0xb0e2f0, 0x587178,
     0x2c38bc, 0x161c5e, 0x0b0e2f, 0xfa7d13, 0x82c48d, 0xbe9842, 0x5f4c21, 0xd05c14,
     0x682e0a, 0x341705, 0xe5f186, 0x72f8c3, 0xc68665, 0x9cb936, 0x4e5c9b, 0xd8d449,
@@ -79,23 +102,24 @@ uint32_t mode_s_checksum_table[] = {
     0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000,
     0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000};
 
-uint32_t mode_s_checksum(uint8_t *msg, int bits)
+// Keep the per-bit table above for Manchester correction. Each nibble
+// advances the 24-bit Mode S CRC by four bits, most significant bit first.
+// Polynomial 0xfff409, equivalent to XORs of entries 84 through 87 above.
+static constexpr uint32_t crcNibbles[16] = {
+    0x000000, 0xfff409, 0x001c1b, 0xffe812, 0x003836, 0xffcc3f, 0x00242d, 0xffd024,
+    0x00706c, 0xff8465, 0x006c77, 0xff987e, 0x00485a, 0xffbc53, 0x005441, 0xffa048};
+
+uint32_t mode_s_checksum(const uint8_t *msg, int bits)
 {
   uint32_t crc = 0;
-  int offset = (bits == 112) ? 0 : (112 - 56);
-  int j;
-
-  for (j = 0; j < bits; j++)
+  // Exclude the three received parity bytes. Mask off overflow at the end.
+  for (int i = 0; i < bits / 8 - 3; ++i)
   {
-    int byte = j / 8;
-    int bit = j % 8;
-    int bitmask = 1 << (7 - bit);
-
-    // If bit is set, xor with corresponding table entry.
-    if (msg[byte] & bitmask)
-      crc ^= mode_s_checksum_table[j + offset];
+    crc ^= static_cast<uint32_t>(msg[i]) << 16;
+    crc = (crc << 4) ^ crcNibbles[(crc >> 20) & 0xf];
+    crc = (crc << 4) ^ crcNibbles[(crc >> 20) & 0xf];
   }
-  return crc; // 24 bit checksum.
+  return crc & 0xffffffu;
 }
 
 // Given the Downlink Format (DF) of the message, return the message length in
@@ -314,35 +338,56 @@ int32_t decode_ac13_field(const uint8_t *msg, uint8_t *unit)
   return 0;
 }
 
+static uint8_t grayToBinary(uint8_t gray)
+{
+  gray ^= gray >> 4;
+  gray ^= gray >> 2;
+  return gray ^ (gray >> 1);
+}
+
 // Decode the 12 bit AC altitude field (in DF 17 and others). Returns the
-// altitude or 0 if it can't be decoded.
+// altitude in feet, or MODE_S_INVALID_ALTITUDE for unavailable or invalid codes.
 int32_t decode_ac12_field(const uint8_t *msg, uint8_t *unit)
 {
+  *unit = MODE_S_UNIT_FEET;
   int q_bit = msg[5] & 1;
 
   if (q_bit)
   {
     // N is the 11 bit integer resulting from the removal of bit Q
-    *unit = MODE_S_UNIT_FEET;
     int n = ((msg[5] >> 1) << 4) | ((msg[6] & 0xF0) >> 4);
     // The final altitude is due to the resulting number multiplied by 25,
     // minus 1000.
     return n * 25 - 1000;
   }
-  else
+
+  const uint16_t code = (msg[5] << 4) | (msg[6] >> 4);
+  // Gillham code in wire order C1 A1 C2 A2 C4 A4 B1 Q B2 D2 B4 D4.
+  const auto bit = [code](unsigned index) { return (code >> index) & 1U; };
+  const uint8_t coarseGray = (bit(2) << 7) | (bit(0) << 6) | (bit(10) << 5) | (bit(8) << 4) |
+                             (bit(6) << 3) | (bit(5) << 2) | (bit(3) << 1) | bit(1);
+  const uint8_t fineGray = (bit(11) << 2) | (bit(9) << 1) | bit(7);
+  const int coarse = grayToBinary(coarseGray);
+  int fine = grayToBinary(fineGray);
+  if (fine == 0 || fine == 5 || fine == 6)
   {
-    // https://mode-s.org/decode/content/ads-b/3-airborne-position.html
-    // In the case where the altitude is higher than 50175 feet, a 100 feet increment is used.
-    return 50175;
+      return MODE_S_INVALID_ALTITUDE;
   }
+  if (fine == 7)
+  {
+      fine = 5;
+  }
+  if (coarse & 1)
+  {
+      fine = 6 - fine;
+  }
+  return coarse * 500 + fine * 100 - 1300;
 }
 
 static const char ais_charset[] = "?ABCDEFGHIJKLMNOPQRSTUVWXYZ????? ???????????????0123456789??????";
 
-void mode_s_decode_phase1(mode_s_t *self, struct mode_s_msg *mm, const uint8_t *msg_incomming)
+void mode_s_decode_phase1(mode_s_t *self, struct mode_s_msg *mm, const uint8_t *msg_incomming, bool checkCrc)
 {
-  uint32_t crc2; // Computed CRC, used to verify the message CRC.
-
   // Work on our local copy
   memcpy(mm->msg, msg_incomming, MODE_S_LONG_MSG_BYTES);
   uint8_t *msg = mm->msg;
@@ -355,11 +400,10 @@ void mode_s_decode_phase1(mode_s_t *self, struct mode_s_msg *mm, const uint8_t *
   mm->crc = ((uint32_t)msg[(mm->msgbits / 8) - 3] << 16) |
             ((uint32_t)msg[(mm->msgbits / 8) - 2] << 8) |
             (uint32_t)msg[(mm->msgbits / 8) - 1];
-  crc2 = mode_s_checksum(msg, mm->msgbits);
 
   // Check CRC and fix single bit errors using the CRC when possible (DF 11 and 17).
   mm->errorbit = -1; // No error
-  mm->crcok = (mm->crc == crc2);
+  mm->crcok = !checkCrc || mm->crc == mode_s_checksum(msg, mm->msgbits);
 
   if (!mm->crcok && self->fix_errors && (mm->msgtype == 11 || mm->msgtype == 17))
   {
@@ -409,6 +453,7 @@ void mode_s_decode_phase2(mode_s_t *self, struct mode_s_msg *mm)
   // base ten number tha happens to represent the four octal numbers.
   //
   // For more info: http://en.wikipedia.org/wiki/Gillham_code
+  if (mm->msgtype == 5 || mm->msgtype == 21)
   {
     int a, b, c, d;
 
@@ -481,6 +526,11 @@ void mode_s_decode_phase2(mode_s_t *self, struct mode_s_msg *mm)
       mm->flight[7] = ais_charset[msg[10] & 63];
       mm->flight[8] = '\0';
     }
+    else if (mm->metype == 0)
+    {
+      // Altitude without horizontal position.
+      mm->altitude = decode_ac12_field(msg, &mm->unit);
+    }
     else if ((mm->metype >= 9 && mm->metype <= 18) || (mm->metype >= 20 && mm->metype <= 22))
     {
       // Airborne position Message
@@ -501,49 +551,35 @@ void mode_s_decode_phase2(mode_s_t *self, struct mode_s_msg *mm)
     else if (mm->metype == 19 && mm->mesub >= 1 && mm->mesub <= 4)
     {
       // Airborne Velocity Message
+      const int magnitude = msg[10] & 0x7F;
+      // Magnitude 127 is a bound and cannot supply a numerical height offset.
+      mm->gnssMinusBaroFeet = (magnitude == 0 || magnitude == 127) ? INT16_MIN : (magnitude - 1) * ((msg[10] & 0x80) ? -25 : 25);
+      mm->vert_rate_source = (msg[8] >> 4) & 1;
+      mm->vert_rate_sign = (msg[8] >> 3) & 1;
+      mm->vert_rate = ((msg[8] & 7) << 6) | (msg[9] >> 2);
       if (mm->mesub == 1 || mm->mesub == 2)
       {
         mm->ew_dir = (msg[5] & 4) >> 2;
         mm->ew_velocity = ((msg[5] & 3) << 8) | msg[6];
         mm->ns_dir = (msg[7] & 0x80) >> 7;
         mm->ns_velocity = ((msg[7] & 0x7f) << 3) | ((msg[8] & 0xe0) >> 5);
-        // Compute velocity and angle from the two speed components
-        mm->velocity = sqrtf(mm->ns_velocity * mm->ns_velocity +
-                             mm->ew_velocity * mm->ew_velocity);
-        mm->vert_rate_source = (msg[8] & 0x10) >> 4; // GNSS altitude is encoded as 0, while 1 encodes the barometric altitude.
-        mm->vert_rate_sign = (msg[8] & 0x8);  // with 0 and 1 referring to climb and descent, respectively
-        mm->vert_rate = (((msg[8] & 7) << 6) | ((msg[9] & 0xfc) >> 2));
-
-        if (mm->velocity)
+        mm->velocity = MODE_S_INVALID_GROUND_SPEED;
+        mm->heading = 0;
+        if (mm->ew_velocity != 0 && mm->ns_velocity != 0)
         {
-          int ewv = mm->ew_velocity;
-          int nsv = mm->ns_velocity;
-          float heading;
-
-          if (mm->ew_dir)
-            ewv *= -1;
-          if (mm->ns_dir)
-            nsv *= -1;
-          heading = atan2f(ewv, nsv);
-
-          // Convert to degrees.
-          mm->heading = heading * 360.f / (M_PI * 2.f);
-          // We don't want negative values but a 0-360 scale.
-          if (mm->heading < 0)
-            mm->heading += 360.f;
-        }
-        else
-        {
-          mm->heading = 0;
-        }
-        // (Height Above Ellipsoid)
-        if (msg[10] != 0)
-        {
-          mm->head = ((msg[10] & 0x7F) - 1) * ((msg[10] & 0x80) ? -25 : 25);
-        }
-        else
-        {
-          mm->head = 0;
+          const int scale = mm->mesub == 2 ? 4 : 1;
+          const int east = (mm->ew_velocity - 1) * scale * (mm->ew_dir ? -1 : 1);
+          const int north = (mm->ns_velocity - 1) * scale * (mm->ns_dir ? -1 : 1);
+          mm->velocity = static_cast<uint16_t>(sqrtf(static_cast<float>(east * east + north * north)));
+          if (east != 0 || north != 0)
+          {
+            float track = atan2f(static_cast<float>(east), static_cast<float>(north)) * (180.f / 3.14159265f);
+            if (track < 0.f)
+            {
+              track += 360.f;
+            }
+            mm->heading = static_cast<int16_t>(track);
+          }
         }
       }
       else if (mm->mesub == 3 || mm->mesub == 4)
@@ -568,8 +604,7 @@ void mode_s_compute_magnitude_vector(unsigned char *data, uint16_t *mag, uint32_
 {
   uint32_t j;
 
-  // Compute the magnitude vector. It's just SQRT(I^2 + Q^2), but we rescale
-  // to the 0-255 range to exploit the full resolution.
+  // Convert each centred I/Q pair to a scaled magnitude.
   for (j = 0; j < size; j += 2)
   {
     int i = data[j] - 127;
@@ -579,7 +614,7 @@ void mode_s_compute_magnitude_vector(unsigned char *data, uint16_t *mag, uint32_
       i = -i;
     if (q < 0)
       q = -q;
-    mag[j / 2] = maglut[i * 129 + q];
+    mag[j / 2] = maglut.values[i][q];
   }
 }
 

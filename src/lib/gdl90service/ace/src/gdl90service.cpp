@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../gdl90service.hpp"
 
@@ -124,7 +124,7 @@ void Gdl90Service::on_receive(const GATAS::ConfigUpdatedMsg &msg)
         const Configuration &config = msg.config;
         auto gaTasConfig = config.gaTasConfig();
         auto ownCallSign = config.getCallSignFromHex(gaTasConfig.conspicuity.icaoAddress);
-        mslAltFallback = config.valueByPath(false, NAME, "mslAltFallback");
+        mslAltFallback = config.valueByPath(true, NAME, "mslAltFallback");
 
         ownshipCallsign.store(makeGdlCallsign(ownCallSign));
     }
@@ -174,7 +174,7 @@ void Gdl90Service::on_receive(const GATAS::OwnshipPositionMsg &)
 {
     const auto pos = ownshipState.location.load();
     etl::optional<int32_t> altitudeMetres;
-    if (const auto pressureAltitude = ownshipState.calculatePressureAltitude())
+    if (const auto pressureAltitude = ownshipState.getPressureAltitude())
     {
         altitudeMetres = static_cast<int32_t>(pressureAltitude.value());
     }

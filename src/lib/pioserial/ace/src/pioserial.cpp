@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../pioserial.hpp"
 #include "hardware/pio.h"

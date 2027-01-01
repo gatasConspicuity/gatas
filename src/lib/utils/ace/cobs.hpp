@@ -37,8 +37,8 @@
   * Do not include Arduino.h to keep library usable for other platforms.
   * Include only standard C++ headers instead.
  */
- #include <stddef.h>
- #include <stdint.h> 
+ #include <cstddef>
+ #include <cstdint> 
  #include <etl/span.h>  
  
  size_t getCOBSBufferSize(size_t input_size,

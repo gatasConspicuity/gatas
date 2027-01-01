@@ -1,7 +1,7 @@
 #pragma once
 
-#include <stdio.h>
-#include <stdint.h>
+#include <cstdio>
+#include <cstdint>
 #include <type_traits> // std::is_unsigned
 #include <limits>  // std::numeric_limits
 #include <cmath> // isinf

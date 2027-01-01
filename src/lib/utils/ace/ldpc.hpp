@@ -6,11 +6,11 @@
 #ifndef __LDPC_H__
 #define __LDPC_H__
 
-#include <stdio.h>
-#include <stdint.h>
+#include <cstdio>
+#include <cstdint>
 #include "pico/stdlib.h"
 
-#include <limits.h>
+#include <climits>
 #include <cmath>
 
 #include "bitutils.hpp"

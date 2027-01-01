@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 #include "ace/models.hpp"
 #include "ace/lwipraiilock.hpp"
 #include "ace/debug.hpp"

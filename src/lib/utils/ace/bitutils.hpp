@@ -1,6 +1,7 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstddef>
+#include <cstdint>
 #include "etl/memory.h"
 
 
@@ -35,7 +36,7 @@ inline uint8_t Count1s(int64_t LongWord)
     return Count1s((uint64_t)LongWord);
 }
 
-int Count1s(const uint8_t *Byte, int Bytes);
+std::size_t Count1s(const uint8_t *Byte, std::size_t Bytes);
 
 
 /**

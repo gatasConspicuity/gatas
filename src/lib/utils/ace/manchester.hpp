@@ -1,6 +1,6 @@
 #pragma once
 
-#include "stdint.h"
+#include <cstdint>
 
 void manchesterEncode(uint8_t *destination, const uint8_t* source, uint8_t sourceLength);
 

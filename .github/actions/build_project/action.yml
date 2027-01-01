@@ -27,6 +27,7 @@ runs:
       run: |
         cd src
         cmake -B build_test -G Ninja && ninja -C build_test
+        ctest --test-dir build_test --output-on-failure
 
     - name: Build Project
       if: ${{ inputs.build == 'true' }}

@@ -6,7 +6,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../gatas_module.cmake)
 gatas_add_module(
     SOURCE_FILES
         ace/src/ubloxm8n.cpp
-        ace/src/L76B.cpp
+        ace/src/Quectel76.cpp
         ace/src/AbstractGnss.cpp
         ace/src/NtpClient.cpp
         ace/src/StaticGPS.cpp

@@ -5,15 +5,56 @@ class ActionButtons extends El {
     created() {
         this.state = this.$observable({
             restartDlg: false,
+            eraseBrDlg: false,
+            erasingBr: false,
             changeHwDlg: false,
             startApDlg: false,
-            apStarted: false
+            apStarted: false,
+            configTransferPending: false,
+            configTransferStatus: ""
         });
     }
 
     _restart() {
       store.restart();
       this.state.restartDlg = false;
+    }
+
+    async _eraseBr() {
+        this.state.erasingBr = true;
+        this.state.configTransferStatus = "";
+        try {
+            await store.eraseBr();
+            this.state.configTransferStatus = "Configuration erased. Restarting device…";
+            // The reboot can close the connection before the restart response arrives.
+            const restart = await store.restart().catch(() => null);
+            if (!restart || restart.error) {
+                this.state.configTransferStatus = "Configuration erased. If the device does not reconnect, restart it manually.";
+            }
+        } catch (error) {
+            this.state.configTransferStatus = error.message;
+        } finally {
+            this.state.erasingBr = false;
+            this.state.eraseBrDlg = false;
+        }
+    }
+
+    async _downloadConfiguration() {
+        this.state.configTransferPending = true;
+        this.state.configTransferStatus = "";
+        try {
+            const text = await store.downloadConfig();
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+            link.download = "gatas_config.ini";
+            link.click();
+            this.state.configTransferStatus = "Complete device configuration downloaded.";
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        } catch (error) {
+            this.state.configTransferStatus = error.message;
+        } finally {
+            this.state.configTransferPending = false;
+        }
     }
 
     _usbBoot() {
@@ -34,6 +75,30 @@ class ActionButtons extends El {
 
     _usbBootButton(html) {
         return html`<button class="secondary" onclick=${() => (this.state.usbBootDlg = true)}>Upload firmware</button>`;
+    }
+
+    _eraseBrButton(html) {
+        return html`<button class="danger" onclick=${() => (this.state.eraseBrDlg = true)}>Erase BR</button>
+          ${this.state.eraseBrDlg ? this._eraseBrDialog(html) : ""}`;
+    }
+
+    _eraseBrDialog(html) {
+        return html`<div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="erase-br-title">
+      <div class="app-modal__surface">
+        <article>
+          <header>
+            <h4 id="erase-br-title">Erase BR?</h4>
+          </header>
+          <div class="app-modal__body">
+            <p>This erases the configuration from flash and RAM and restarts the device to load the default configuration.</p>
+          </div>
+          <footer class="app-modal__actions">
+            <button type="button" class="danger" onclick=${this._eraseBr} ${this.state.erasingBr ? "disabled" : ""}>Erase BR</button>
+            <button type="button" class="secondary" onclick=${() => (this.state.eraseBrDlg = false)} ${this.state.erasingBr ? "disabled" : ""}>Cancel</button>
+          </footer>
+        </article>
+      </div>
+    </div>`;
     }
 
     _restartAreYouSureDlg(html) {
@@ -184,10 +249,14 @@ class ActionButtons extends El {
           <p>Maintenance and connectivity controls for this GATAS device.</p>
         </header>
         <div class="action-grid">
+          <div><button class="secondary" onclick=${() => { window.location.hash = "configuration"; }}>Edit configuration</button></div>
+          <div><button class="secondary" onclick=${this._downloadConfiguration} ${this.state.configTransferPending ? "disabled" : ""}>Download configuration</button></div>
+          ${this.state.configTransferStatus ? html`<p role="status">${this.state.configTransferStatus}</p>` : ""}
           <div>${this._restartButton(html)}</div>
           <div>${this._usbBootButton(html)}</div>
           <div>${this._changeHwButton(html)}</div>
-          <div>${this._startApButton(html)}</div>          
+          <div>${this._startApButton(html)}</div>
+          ${store.state.debug ? html`<div>${this._eraseBrButton(html)}</div>` : ""}
         </div>
       </section>
     `;

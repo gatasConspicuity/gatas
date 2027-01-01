@@ -31,6 +31,9 @@ add_executable(staticgps_nmea_test
 target_link_libraries(staticgps_nmea_test PRIVATE Catch2WithMain etl)
 target_compile_definitions(staticgps_nmea_test PRIVATE MEASURE_NTP_OFFSET=0)
 
+add_executable(ntp_client_test ../ace/src/NtpClient.cpp ntp_client_test.cpp)
+target_link_libraries(ntp_client_test PRIVATE Catch2WithMain etl)
+
 add_custom_command(
   TARGET staticgps_nmea_test
   COMMENT "Run StaticGPS NMEA tests"

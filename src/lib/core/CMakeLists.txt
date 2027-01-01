@@ -10,7 +10,6 @@ gatas_add_module(
         ace/src/coreutils.cpp
         ace/src/lib_crc.cpp
     TARGET_LINK_LIBS
-        ArduinoJson
     PICO_EXTRA_LIBS
         pico_flash
         pico_cyw43_arch_lwip_sys_freertos

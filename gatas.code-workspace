@@ -14,6 +14,9 @@
 		},
 		{
 			"path": "src/vendor/FLARM"
+		},
+		{
+			"path": "../gatas-workspace"
 		}
 	],
 	"settings": {

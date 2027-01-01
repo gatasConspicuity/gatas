@@ -1,3 +1,4 @@
+import { protocolMode } from "./configini.mjs";
 import { El } from "@frameable/el";
 import store from "./store";
 import JustValidate from "just-validate";
@@ -24,7 +25,7 @@ class AircraftConfig extends El {
       "Drop Plane"];
 
     this.transponderTypes = ["ICAO", "FLARM", "OGN", "ADSL"];
-    this.protocolTypes = ["OGN", "FLARM", "ADSL", "FANET"];
+    this.protocolTypes = ["OGN", "FLARM", "ADSL", "FANET", "ADSB"];
     this.protocolModes = [
       { value: "OFF", label: "OFF" },
       { value: "RX_TX", label: "RX/TX" },
@@ -70,7 +71,7 @@ class AircraftConfig extends El {
         },
         {
           rule: "customRegexp",
-          value: /^[a-zA-Z0-9\-]*$/,
+          value: /^[0-9A-Fa-f]{6}$/,
         },
         {
           rule: "minLength",
@@ -156,19 +157,13 @@ class AircraftConfig extends El {
     }
 
     for (const protocol of protocols) {
-      if (typeof protocol === "string") {
-        normalized[protocol] = "RX_TX";
-        continue;
-      }
-
       if (protocol && typeof protocol === "object") {
         for (const [protocolName, protocolConfig] of Object.entries(protocol)) {
           if (!this.protocolTypes.includes(protocolName)) {
             continue;
           }
 
-          const mode = protocolConfig?.mode ?? "RX_TX";
-          normalized[protocolName] = this.protocolModes.some((item) => item.value === mode) ? mode : "RX_TX";
+          normalized[protocolName] = protocolMode(protocolName, protocolConfig?.mode);
         }
       }
     }
@@ -194,13 +189,13 @@ class AircraftConfig extends El {
     this.$refs[`transponderType${aircraft.addressType?.toUpperCase()}`].selected = true;
     this.$refs.address.value = this._addressFormat(aircraft.address).toUpperCase();
     this.$refs.noTrack.checked = aircraft.noTrack;
+    this.$refs.privacy.checked = aircraft.privacy ?? false;
     this.$refs.groundStation.checked = aircraft.groundStation;
     this._updateGroundStationState(!!aircraft.groundStation);
     this.$refs.heightAboveGps.value = aircraft.heightAboveGps ?? 0;
     this.protocolModeState = this._normalizeProtocolModes(aircraft.protocols);
     this.protocolTypes.forEach((protocol) => this._updateProtocolModeStyles(protocol));
     //    this.$refs.autoConf.checked = aircraft.autoConf;
-    //    this.$refs.privacy.checked = aircraft.privacy;
   }
 
   _getFormData() {
@@ -210,11 +205,11 @@ class AircraftConfig extends El {
     aircraft.addressType = this.$refs.transponder.value;
     aircraft.address = Number("0x" + this.$refs.address.value);
     aircraft.noTrack = this.$refs.noTrack.checked;
+    aircraft.privacy = this.$refs.privacy.checked;
     aircraft.groundStation = this.$refs.groundStation.checked;
     aircraft.heightAboveGps = aircraft.groundStation ? (Number(this.$refs.heightAboveGps.value) || 0) : 0;
     //    aircraft.autoConf = this.$refs.autoConf.checked;
 
-    //    aircraft.privacy = this.$refs.privacy.checked;
     aircraft.protocols = [];
     for (let protocol of this.protocolTypes) {
       const mode = this.protocolModeState[protocol] ?? "OFF";
@@ -231,7 +226,7 @@ class AircraftConfig extends El {
 
   _fetchData() {
     if (this.selected) {
-      return store.fetch(`/api/Config/aircraft/${this.selected}.json`).catch((e) => {
+      return store.getSection(`aircraft.${this.selected}`).catch((e) => {
         Object.assign(this.state.aircraft, {});
       });
     } else {
@@ -286,9 +281,9 @@ class AircraftConfig extends El {
             ${this.protocolTypes.map(
               (item) => html`
                 <div class="protocol-row">
-                  <div class="fw-bold">${item}</div>
+                  <div class="fw-bold">${item === "ADSB" ? "ADS-B (1090 MHz)" : item}</div>
                   <div class="protocol-options">
-                    ${this.protocolModes.map(
+                    ${this.protocolModes.filter((mode) => item !== "ADSB" || mode.value === "OFF" || mode.value === "RX").map(
                       (mode) => html`
                         <label class="${this._protocolModeLabelClass(this.protocolModeState[item] === mode.value)}" ref="${this._protocolLabelRefName(item, mode.value)}" for="${this._protocolInputId(item, mode.value)}">
                           <input
@@ -312,11 +307,10 @@ class AircraftConfig extends El {
         </div>
         <div>
 
-          <!-- <h5>Other</h5>
           <label for="privacy">
             <input type="checkbox" id="privacy" ref="privacy" />Privacy
           </label>
-          <small>GaTas Will use an random address and send it for the duration of the session.</small> -->
+          <small>Keeps this aircraft out of the GATAS Connect fleet.</small>
 
           <!--
           <label for="autoConf">

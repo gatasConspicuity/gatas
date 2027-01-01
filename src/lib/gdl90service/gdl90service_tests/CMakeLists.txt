@@ -59,6 +59,8 @@ set( ACE_SOURCE_FILES
 foreach(name ${TARGETS_IDIOMATIC_EXAMPLES})
   add_executable(${name} ${ACE_SOURCE_FILES} ${name}.cpp)
 
+  target_sources(${name} PRIVATE gdl90_wire_cases.cpp)
+
   # Run test for each target
   set(UNIT_TEST ${name})
   add_custom_command(

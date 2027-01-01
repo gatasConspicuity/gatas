@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include <cstdio>
 
 #include "../gatasconnect.hpp"
 #include "ace/coreutils.hpp"
@@ -80,7 +80,7 @@ void GatasConnect::on_receive(const GATAS::ConfigUpdatedMsg &msg)
 
 void GatasConnect::on_receive(const GATAS::IngressAircraftPositionMsg &msg)
 {
-    if (msg.position.dataSource < GATAS::DataSource::_RADIO)
+    if (GATAS::qualifiesForRadioTrafficPriority(msg.position.ingress, msg.position.protocol))
     {
         if (auto guard = SpinlockGuard{CoreUtils::sharedSpinLock()})
         {
@@ -163,6 +163,7 @@ void GatasConnect::getConfig(const Configuration &config)
     pinCode = pinSnap;
     hasUdpTraffic = false;
     icaoAddress = gatasConfig.conspicuity.icaoAddress;
+    privacy = gatasConfig.privacy;
     allIcaoAddresses = gatasConfig.allIcaoAddresses;
     groundStation = gatasConfig.conspicuity.groundStation;
     gatasId = idSnap;
@@ -235,8 +236,10 @@ void GatasConnect::sendOwnshipPosition()
         return;
     }
 
+
+    const auto altitude = ownshipState.getPressureAltitude(true);
     const size_t written = BinaryMessages::serializeOwnshipPositionV3(
-        cobsPayload, ownshipFrameSize, ownshipSnap, ownshipState.selectedPressureAltitude());
+        cobsPayload, ownshipFrameSize, ownshipSnap, altitude);
     if (written == 0)
     {
         GATAS_WARN("GatasConnect: failed to encode ownship request payload");
@@ -252,6 +255,7 @@ void GatasConnect::sendAircraftConfiguration()
     bool dirtyFlagSnap = false;
     uint64_t gatasIdSnap = 0;
     uint32_t icaoAddressSnap = 0;
+    bool privacySnap = false;
     uint32_t gatasIpSnap = 0;
     uint32_t pinCodeSnap = 0;
     GATAS::WifiMode wifiModeSnap = GATAS::WifiMode::NC;
@@ -262,6 +266,7 @@ void GatasConnect::sendAircraftConfiguration()
     {
         gatasIdSnap = gatasId;
         icaoAddressSnap = icaoAddress;
+        privacySnap = privacy;
         gatasIpSnap = gatasIp;
         pinCodeSnap = pinCode;
         wifiModeSnap = wifiMode;
@@ -284,7 +289,7 @@ void GatasConnect::sendAircraftConfiguration()
         return;
     }
 
-    const size_t written = BinaryMessages::serializeAircraftConfigurationV2(cobsPayload, configFrameSize, gatasIdSnap, icaoAddressSnap, allIcaoAddressesSnap, gatasIpSnap, pinCodeSnap, wifiModeSnap, bootId, dirtyFlagSnap);
+    const size_t written = BinaryMessages::serializeAircraftConfigurationV2(cobsPayload, configFrameSize, gatasIdSnap, icaoAddressSnap, allIcaoAddressesSnap, gatasIpSnap, pinCodeSnap, wifiModeSnap, bootId, dirtyFlagSnap, privacySnap);
     if (written == 0)
     {
         GATAS_WARN("GatasConnect: failed to encode configuration payload");

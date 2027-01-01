@@ -6,6 +6,15 @@
 #include "pico/time.h"
 #include "coreutils.hpp"
 
+TEST_CASE("ISA pressure conversions use hPa and metres", "[pressure]")
+{
+    CHECK(Catch::Approx(0.0f).margin(0.01f) == CoreUtils::pressureAltitudeFromHpa(1013.25f));
+    CHECK(Catch::Approx(1013.25f).margin(0.01f) == CoreUtils::pressureHpaAtAltitude(0.0f));
+
+    const float pressureAt1000Metres = CoreUtils::pressureHpaAtAltitude(1000.0f);
+    CHECK(Catch::Approx(1000.0f).margin(0.02f) == CoreUtils::pressureAltitudeFromHpa(pressureAt1000Metres));
+}
+
 
 TEST_CASE( "msSinceEpoch", "[single-file]" )
 {
@@ -426,4 +435,14 @@ TEST_CASE("northEastDistance", "[single-file]")
     result = CoreUtils::northEastDistance( lat,  lon, lat-0.1, lon-0.1);
     REQUIRE( result.east == -7155.5698_a );
     REQUIRE( result.north == -11113.73047_a );
+}
+
+
+TEST_CASE("isReachedS checks second deadlines across rollover", "[single-file]")
+{
+    REQUIRE_FALSE(CoreUtils::isReachedS(10, 9));
+    REQUIRE(CoreUtils::isReachedS(10, 10));
+    REQUIRE(CoreUtils::isReachedS(10, 11));
+    REQUIRE_FALSE(CoreUtils::isReachedS(2, UINT32_MAX));
+    REQUIRE(CoreUtils::isReachedS(UINT32_MAX, 2));
 }

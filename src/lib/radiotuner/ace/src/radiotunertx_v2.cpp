@@ -10,6 +10,11 @@
 
 GATAS::PostConstruct RadioTunerTx::postConstruct()
 {
+    for (size_t i = 0; i < radios.size(); ++i)
+    {
+        radios[i] = static_cast<Radio *>(moduleByName(*this, Radio::NAMES[i]));
+    }
+
     if (xTaskCreate(radioTuneTaskTrampoline, RadioTunerTx::NAME.cbegin(), configMINIMAL_STACK_SIZE + 256, this, tskIDLE_PRIORITY + 2, &taskHandle) != pdPASS)
     {
         return GATAS::PostConstruct::TASK_ERROR;
@@ -39,14 +44,14 @@ void RadioTunerTx::getData(etl::string_stream &stream, const etl::string_view pa
 
     stream << ",\"schedule:rtx\":[";
     bool firstDs = true;
-    for (const auto &ds : dataSourceTxEvents)
+    for (const auto &ds : protocolTxEvents)
     {
         if (!firstDs)
         {
             stream << ",";
         }
         firstDs = false;
-        const char *dsName = GATAS::toString(ds.slot->radioConfig.dataSource());
+        const char *dsName = GATAS::toString(ds.slot->radioConfig.protocol());
 
 //#if GATAS_DEBUG == 1
 //         uint16_t minT = ds.slot->txMinTime;
@@ -56,7 +61,16 @@ void RadioTunerTx::getData(etl::string_stream &stream, const etl::string_view pa
         uint16_t minT = isAirborne ? ds.slot->txMinTime : ds.slot->reducedTxMinTime;
         uint16_t maxT = isAirborne ? ds.slot->txMaxTime : ds.slot->reducedTxMaxTime;
 // #endif
-        stream << "{\"ds\":\"" << dsName << "\",\"min\":" << minT << ",\"max\":" << maxT << ",\"slots\":[";
+        stream << "{\"ds\":\"" << dsName << "\",\"min\":" << minT << ",\"max\":" << maxT << ",\"radio\":";
+        if (auto radio = selectRadio(ds.slot->radioConfig.protocol(), ds.slot->rfConfig.capability))
+        {
+            stream << *radio;
+        }
+        else
+        {
+            stream << "null";
+        }
+        stream << ",\"slots\":[";
         bool firstSlot = true;
         for (const auto &ts : ds.slot->timeSlots)
         {
@@ -108,30 +122,33 @@ void RadioTunerTx::radioTuneTask()
 
         if (!taskBlock)
         {
-            for (auto &&ds : dataSourceTxEvents)
+            for (auto &&ds : protocolTxEvents)
             {
                 if (CoreUtils::isUsReached(ds.atTime))
                 {
                     auto channelTiming = CountryRegulations::findFittingTiming(CoreUtils::timeMs32(), ds.slot->timeSlots);
                     if (channelTiming == nullptr)
                     {
+                        // An overdue event forces 1 ms polling outside its TX window.
+                        // Retry only this event in 50 ms so earlier deadlines still win.
+                        ds.atTime = CoreUtils::timeUs32() + 50'000;
                         continue;
                     }
 
-                    auto frequencyHz = CountryRegulations::getFrequency(ds.slot->rfConfig, channelTiming->channel);
-                    
-                    // GATAS_INFO("TX: DS: %s Freq:%lu radio:%d id:%u ms:%lu", GATAS::toString(ds.slot->radioConfig.dataSource()), frequencyHz, dataSourceToRadio[static_cast<uint8_t>(ds.slot->radioConfig.dataSource())], channelTiming->id, CoreUtils::timeMs32());
-                    
-                    GATAS_MEASURE("Request TX", 2000);
-                    getBus().receive(
-                        GATAS::RadioTxPositionRequestMsg{
-                            GATAS::RadioParameters{
-                                &ds.slot->radioConfig,
-                                &ds.slot->rfConfig,
-                                frequencyHz,
-                                channelTiming->id},
-                            dataSourceToRadio[static_cast<uint8_t>(ds.slot->radioConfig.dataSource())]});
-                    statistics.taskActivity += 1;
+                    if (auto radio = selectRadio(ds.slot->radioConfig.protocol(), ds.slot->rfConfig.capability))
+                    {
+                        auto frequencyHz = CountryRegulations::getFrequency(ds.slot->rfConfig, channelTiming->channel);
+                        GATAS_MEASURE("Request TX", 2000);
+                        getBus().receive(
+                            GATAS::RadioTxPositionRequestMsg{
+                                GATAS::RadioParameters{
+                                    &ds.slot->radioConfig,
+                                    &ds.slot->rfConfig,
+                                    frequencyHz,
+                                    channelTiming->id},
+                                *radio});
+                        statistics.taskActivity += 1;
+                    }
 // #if GATAS_DEBUG == 1
                     // auto delayMs = CountryRegulations::nextRandomTxTime(false, *ds.slot);
 // #else
@@ -144,7 +161,7 @@ void RadioTunerTx::radioTuneTask()
                     }
                     else
                     {
-                        GATAS_WARN("Warning: Next random no timing found %s ", GATAS::toString(ds.slot->radioConfig.dataSource()));
+                        GATAS_WARN("Warning: Next random no timing found %s ", GATAS::toString(ds.slot->radioConfig.protocol()));
                         ds.atTime = currentTimeUs + 950'000;
                     }
                 }
@@ -153,7 +170,7 @@ void RadioTunerTx::radioTuneTask()
             // Decide the protocol that should be send next
             auto currentTimeUs = CoreUtils::timeUs32();
             int32_t nextUpIn = 2'000'000;
-            for (auto &&ds : dataSourceTxEvents)
+            for (auto &&ds : protocolTxEvents)
             {
                 auto toRef = CoreUtils::usToReference(ds.atTime, currentTimeUs);
                 if (toRef < nextUpIn)
@@ -166,7 +183,7 @@ void RadioTunerTx::radioTuneTask()
             {
                 nextUpIn = 1000;
             }
-            // clamp to max 1 second in case datasources was empty
+            // clamp to max 1 second in case protocols was empty
             nextDelayMs = nextUpIn / 1000;
         }
     }
@@ -187,7 +204,7 @@ void RadioTunerTx::on_receive(const GATAS::OwnshipPositionMsg &)
         if (newZone != currentZone)
         {
             currentZone = newZone;
-            assignDataSources(configuredDatasources);
+            assignProtocols(configuredProtocols);
         }
     }
 }
@@ -197,20 +214,47 @@ void RadioTunerTx::on_receive(const GATAS::ConfigUpdatedMsg &msg)
     if (msg.moduleName == Configuration::NAME)
     {
         auto gaTasConfiguration = msg.config.gaTasConfig();
-        assignDataSources(gaTasConfiguration.protocols);
+        assignProtocols(gaTasConfiguration.protocols);
     }
+}
+
+etl::optional<uint8_t> RadioTunerTx::selectRadio(GATAS::ConspicuityProtocol protocol, GATAS::RadioCapability capability) const
+{
+    const auto index = GATAS::radioProtocolIndex(protocol);
+    if (index >= preferredRadio.size())
+    {
+        return etl::nullopt;
+    }
+    const auto preferred = preferredRadio[index];
+    if (preferred != 0)
+    {
+        const auto *radio = radios[preferred - 1];
+        if (radio != nullptr && radio->supportsTx(capability))
+        {
+            return radio->radio();
+        }
+    }
+
+    for (const auto *radio : radios)
+    {
+        if (radio != nullptr && radio->supportsTx(capability))
+        {
+            return radio->radio();
+        }
+    }
+    return etl::nullopt;
 }
 
 void RadioTunerTx::on_receive(const GATAS::RadioControlMsg &msg)
 {
-    uint8_t dsId = static_cast<uint8_t>(msg.radioParameters.config->dataSource());
-    if (dsId < static_cast<uint8_t>(GATAS::DataSource::_TRANSPROTOCOLS))
+    if (msg.radioParameters.config == nullptr || msg.radioNo >= radios.size())
     {
-        dataSourceToRadio[dsId] = msg.radioNo;
+        return;
     }
-    else
+    const auto index = GATAS::radioProtocolIndex(msg.radioParameters.config->protocol());
+    if (index < preferredRadio.size())
     {
-        GATAS_WARN("DS: %d ", dsId);
+        preferredRadio[index] = msg.radioNo + 1;
     }
 }
 
@@ -219,7 +263,7 @@ void RadioTunerTx::on_receive_unknown(const etl::imessage &msg)
     (void)msg;
 }
 
-void RadioTunerTx::assignDataSources(const etl::span<GATAS::DataSourceConfig> &newDataSources)
+void RadioTunerTx::assignProtocols(const etl::span<GATAS::ProtocolConfig> &newConspicuityProtocols)
 {
     auto guard = BaseModule::lockSharedMutex();
     eventSync.clear(BIT_EVENT_DONE);
@@ -235,30 +279,30 @@ void RadioTunerTx::assignDataSources(const etl::span<GATAS::DataSourceConfig> &n
 
     if (auto guard = SpinlockGuard(CoreUtils::sharedSpinLock()))
     {
-        configuredDatasources.clear();
-        dataSourceTxEvents.clear();
+        configuredProtocols.clear();
+        protocolTxEvents.clear();
 
-        configuredDatasources.insert(configuredDatasources.end(), newDataSources.begin(), newDataSources.end());
-        for (auto &&ds : newDataSources)
+        configuredProtocols.insert(configuredProtocols.end(), newConspicuityProtocols.begin(), newConspicuityProtocols.end());
+        for (auto &&ds : newConspicuityProtocols)
         {
-            // Ignore Datasources that are not for transmission
+            // Ignore protocols that are not for transmission
             if (!ds.isTx())
             {
                 continue;
             }
-            const auto timing = CountryRegulations::getProtocolTxTimings(currentZone, ds.dataSource);
+            const auto timing = CountryRegulations::getProtocolTxTimings(currentZone, ds.protocol);
             
             if (!timing.empty())
             {
                 for (const auto &entry : timing)
                 {
-                    if (dataSourceTxEvents.full())
+                    if (protocolTxEvents.full())
                     {
                         GATAS_WARN("RadioTunerTx: TX schedule full, ignoring %s",
-                                   GATAS::toString(ds.dataSource));
+                                   GATAS::toString(ds.protocol));
                         break;
                     }
-                    dataSourceTxEvents.emplace_back(DataSourceTxEvent{&entry, CoreUtils::timeUs32()});
+                    protocolTxEvents.emplace_back(ConspicuityProtocolTxEvent{&entry, CoreUtils::timeUs32()});
                 }
             }
         }

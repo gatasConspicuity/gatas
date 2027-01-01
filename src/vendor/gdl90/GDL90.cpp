@@ -4,7 +4,6 @@
 GDL90::GDL90( void )
 {
    abort_on_error = false;
-   crc_init();
 }
 
 GDL90::~GDL90()
@@ -301,17 +300,32 @@ bool GDL90::self_test( void ) const
     return true;
 };
 
-void GDL90::crc_init( void )
+namespace
 {
-    for( uint32_t i = 0; i < 256; i++ )
+struct CrcTable
+{
+    uint16_t values[256]{};
+
+    constexpr CrcTable()
     {
-        uint16_t crc = i << 8;
-        for( uint32_t b = 0; b < 8; b++ )
+        for( uint32_t i = 0; i < 256; i++ )
         {
-            crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+            uint16_t crc = i << 8;
+            for( uint32_t b = 0; b < 8; b++ )
+            {
+                crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+            }
+            values[i] = crc;
         }
-        crc_table[i] = crc;
     }
+};
+
+constexpr CrcTable crc_table{};
+
+constexpr uint16_t update_crc(uint16_t crc, uint8_t byte)
+{
+    return crc_table.values[crc >> 8] ^ (crc << 8) ^ byte;
+}
 }
 
 uint16_t GDL90::crc_compute( const etl::ivector<uint8_t>& unpacked, size_t length ) const
@@ -319,7 +333,7 @@ uint16_t GDL90::crc_compute( const etl::ivector<uint8_t>& unpacked, size_t lengt
     uint16_t crc = 0;
     for( size_t i = 0; i < length; i++ )
     {
-        crc = crc_table[crc >> 8] ^ (crc << 8) ^ unpacked[i];
+        crc = update_crc(crc, unpacked[i]);
     }
     return crc;
 }
@@ -327,51 +341,46 @@ uint16_t GDL90::crc_compute( const etl::ivector<uint8_t>& unpacked, size_t lengt
 bool GDL90::pack( etl::ivector<uint8_t>& packed, const etl::ivector<uint8_t>& unpacked ) const
 {
     if (&packed == &unpacked || unpacked.empty() || unpacked[0] > 0x7f) { return error(); }
-    //-----------------------------------------------------------
-    // Compute CRC.
-    //-----------------------------------------------------------
-    uint16_t crc = crc_compute( unpacked, unpacked.size() );
-#ifndef NDEBUG
-    size_t required = unpacked.size() + 4;
+    if (packed.capacity() < 4 || unpacked.size() > packed.capacity() - 4)
+    {
+        return error();
+    }
+
+    packed.clear();
+    packed.push_back(0x7e);
+    // The payload, CRC and flags fit. Only escapes need extra space.
+    size_t spare = packed.capacity() - unpacked.size() - 4;
+    const auto append = [&packed, &spare](uint8_t byte)
+    {
+        if (byte == 0x7d || byte == 0x7e)
+        {
+            if (spare == 0)
+            {
+                packed.clear();
+                return false;
+            }
+            --spare;
+            packed.push_back(0x7d);
+            byte ^= 0x20;
+        }
+        packed.push_back(byte);
+        return true;
+    };
+
+    uint16_t crc = 0;
     for (const auto byte : unpacked)
     {
-        if (byte == 0x7d || byte == 0x7e) { ++required; }
-    }
-    for (uint32_t shift = 0; shift < 16; shift += 8)
-    {
-        const auto byte = (crc >> shift) & 0xff;
-        if (byte == 0x7d || byte == 0x7e) { ++required; }
-    }
-    if (packed.capacity() < required) { return error(); }
-#endif
-
-    //-----------------------------------------------------------
-    // Start and end message with 0x7e byte.
-    // Any 0x7d or 0x7e byte in the message or CRC gets escaped with
-    // 0x7d followed by byte^0x20.
-    //-----------------------------------------------------------
-    packed.clear();
-    packed.push_back( 0x7e );
-    for( size_t i = 0; i < unpacked.size(); i++ )
-    {
-        uint8_t byte = unpacked[i];
-        if ( byte == 0x7d || byte == 0x7e ) {
-            packed.push_back( 0x7d );
-            byte ^= 0x20;
+        crc = update_crc(crc, byte);
+        if (!append(byte))
+        {
+            return error();
         }
-        packed.push_back( byte );
     }
-    for( uint32_t i = 0; i < 2; i++ )
+    if (!append(static_cast<uint8_t>(crc)) || !append(static_cast<uint8_t>(crc >> 8)))
     {
-        uint8_t byte = crc & 0xff;
-        crc >>= 8;
-        if ( byte == 0x7d || byte == 0x7e ) {
-            packed.push_back( 0x7d );
-            byte ^= 0x20;
-        }
-        packed.push_back( byte );
+        return error();
     }
-    packed.push_back( 0x7e );
+    packed.push_back(0x7e);
     return true;
 }
 
@@ -395,9 +404,7 @@ bool GDL90::unpack( const etl::ivector<uint8_t>& packed, etl::ivector<uint8_t>& 
         ++decodedSize;
     }
     if (decodedSize < 3) { return error(); }
-#ifndef NDEBUG
     if (decodedSize - 2 > unpacked.capacity()) { return error(); }
-#endif
     uint16_t crc = 0;
     size_t decodedIndex = 0;
     for (size_t i = 1; i < size - 1; ++i)
@@ -419,9 +426,7 @@ bool GDL90::unpack( const etl::ivector<uint8_t>& packed, etl::ivector<uint8_t>& 
 
 bool GDL90::id_decode( MESSAGE_ID& id, const etl::ivector<uint8_t>& unpacked ) const
 {
-#ifndef NDEBUG
     if ( unpacked.size() == 0 ) return error();
-#endif
     id = MESSAGE_ID( unpacked[0] );
     return id == MESSAGE_ID::HEARTBEAT            ||
            id == MESSAGE_ID::INITIALIZATION       ||
@@ -437,9 +442,7 @@ bool GDL90::id_decode( MESSAGE_ID& id, const etl::ivector<uint8_t>& unpacked ) c
 
 bool GDL90::foreflight_subid_decode( MESSAGE_FOREFLIGHT_SUBID& subid, const etl::ivector<uint8_t>& unpacked ) const
 {
-#ifndef NDEBUG
     if ( unpacked.size() < 2 ) return error();
-#endif
     MESSAGE_ID id = MESSAGE_ID( unpacked[0] );
     if ( id != MESSAGE_ID::FOREFLIGHT ) return error();
     subid = MESSAGE_FOREFLIGHT_SUBID( unpacked[1] );
@@ -450,9 +453,7 @@ bool GDL90::foreflight_subid_decode( MESSAGE_FOREFLIGHT_SUBID& subid, const etl:
 bool GDL90::heartbeat_encode( etl::ivector<uint8_t>& unpacked, uint32_t  status, uint32_t  timestamp, uint32_t  msg_count_uplink, uint32_t  msg_count_basic_and_long ) const
 {
 
-#ifndef NDEBUG
     if (unpacked.capacity() < 7) { return error(); }
-#endif
     unpacked.clear();
     if ( (status & HEARTBEAT_STATUS_DISALLOWED_MASK) != 0 ) return error();
     if ( timestamp > 0x1ffff ) return error();
@@ -474,9 +475,7 @@ bool GDL90::heartbeat_encode( etl::ivector<uint8_t>& unpacked, uint32_t  status,
 
 bool GDL90::heartbeat_decode( const etl::ivector<uint8_t>& unpacked, uint32_t& status, uint32_t& timestamp, uint32_t& msg_count_uplink, uint32_t& msg_count_basic_and_long ) const
 {
-#ifndef NDEBUG
     if ( unpacked.size() != 7 ) return error();
-#endif
     size_t i = 0;
     if ( unpacked[i++] != uint8_t(MESSAGE_ID::HEARTBEAT) ) return error();
     status = unpacked[i++] << 0;
@@ -495,9 +494,7 @@ bool GDL90::heartbeat_decode( const etl::ivector<uint8_t>& unpacked, uint32_t& s
 
 bool GDL90::initialization_encode( etl::ivector<uint8_t>& unpacked, uint32_t  config ) const
 {
-#ifndef NDEBUG
     if (unpacked.capacity() < 3) { return error(); }
-#endif
     unpacked.clear();
     if ( (config & INIT_CONFIG_DISALLOWED_MASK) != 0 ) return error();
     unpacked.push_back( uint8_t(MESSAGE_ID::INITIALIZATION) );
@@ -508,9 +505,7 @@ bool GDL90::initialization_encode( etl::ivector<uint8_t>& unpacked, uint32_t  co
 
 bool GDL90::initialization_decode( const etl::ivector<uint8_t>& unpacked, uint32_t& config ) const
 {
-#ifndef NDEBUG
     if ( unpacked.size() != 3 ) return error();
-#endif    
     size_t i = 0;
     if ( unpacked[i++] != uint8_t(MESSAGE_ID::INITIALIZATION) ) return error();
     config = unpacked[i++];
@@ -544,9 +539,7 @@ bool GDL90::time_of_reception_frac_decode( uint32_t  frac_encoded, float& frac )
 
 bool GDL90::uplink_data_encode(       etl::ivector<uint8_t>& unpacked, uint32_t  time_of_reception_frac, const etl::array_view<uint8_t>& payload ) const
 {
-#ifndef NDEBUG
     if (unpacked.capacity() < 436) { return error(); }
-#endif
     unpacked.clear();
     if ( time_of_reception_frac >= (1 << 24) ) return error();
     if ( payload.size() != 432 ) return error();
@@ -563,17 +556,13 @@ bool GDL90::uplink_data_encode(       etl::ivector<uint8_t>& unpacked, uint32_t 
 
 bool GDL90::uplink_data_decode( const etl::ivector<uint8_t>& unpacked, uint32_t& time_of_reception_frac,       etl::ivector<uint8_t>& payload ) const
 {
-#ifndef NDEBUG
     if ( unpacked.size() != 436 ) return error();
-#endif
     size_t i = 0;
     if ( unpacked[i++] != uint8_t(MESSAGE_ID::UPLINK_DATA) ) return error();
     time_of_reception_frac  = unpacked[i++];
     time_of_reception_frac |= unpacked[i++] << 8;
     time_of_reception_frac |= unpacked[i++] << 16;
-#ifndef NDEBUG
     if (payload.capacity() < 432) { return error(); }
-#endif
     payload.clear();
     for( ; i < unpacked.size(); i++ )
     {
@@ -584,9 +573,7 @@ bool GDL90::uplink_data_decode( const etl::ivector<uint8_t>& unpacked, uint32_t&
 
 bool GDL90::basic_uat_report_encode(       etl::ivector<uint8_t>& unpacked, uint32_t  time_of_reception_frac, const etl::array_view<uint8_t>& payload ) const
 {
-#ifndef NDEBUG
     if (unpacked.capacity() < 22) { return error(); }
-#endif
     unpacked.clear();
     if ( time_of_reception_frac >= (1 << 24) ) return error();
     if ( payload.size() != 18 ) return error();
@@ -603,17 +590,13 @@ bool GDL90::basic_uat_report_encode(       etl::ivector<uint8_t>& unpacked, uint
 
 bool GDL90::basic_uat_report_decode( const etl::ivector<uint8_t>& unpacked, uint32_t& time_of_reception_frac,       etl::ivector<uint8_t>& payload ) const
 {
-#ifndef NDEBUG
     if ( unpacked.size() != 22 ) return error();
-#endif
     size_t i = 0;
     if ( unpacked[i++] != uint8_t(MESSAGE_ID::BASIC_UAT_REPORT) ) return error();
     time_of_reception_frac  = unpacked[i++];
     time_of_reception_frac |= unpacked[i++] << 8;
     time_of_reception_frac |= unpacked[i++] << 16;
-#ifndef NDEBUG
     if (payload.capacity() < 18) { return error(); }
-#endif
     payload.clear();
     for( ; i < unpacked.size(); i++ )
     {
@@ -624,9 +607,7 @@ bool GDL90::basic_uat_report_decode( const etl::ivector<uint8_t>& unpacked, uint
 
 bool GDL90::long_uat_report_encode(       etl::ivector<uint8_t>& unpacked, uint32_t  time_of_reception_frac, const etl::array_view<uint8_t>& payload ) const
 {
-#ifndef NDEBUG
     if (unpacked.capacity() < 38) { return error(); }
-#endif
     unpacked.clear();
     if ( time_of_reception_frac >= (1 << 24) ) return error();
     if ( payload.size() != 34 ) return error();
@@ -643,17 +624,13 @@ bool GDL90::long_uat_report_encode(       etl::ivector<uint8_t>& unpacked, uint3
 
 bool GDL90::long_uat_report_decode( const etl::ivector<uint8_t>& unpacked, uint32_t& time_of_reception_frac,       etl::ivector<uint8_t>& payload ) const
 {
-#ifndef NDEBUG
     if ( unpacked.size() != 38 ) return error();
-#endif
     size_t i = 0;
     if ( unpacked[i++] != uint8_t(MESSAGE_ID::LONG_UAT_REPORT) ) return error();
     time_of_reception_frac  = unpacked[i++];
     time_of_reception_frac |= unpacked[i++] << 8;
     time_of_reception_frac |= unpacked[i++] << 16;
-#ifndef NDEBUG
     if (payload.capacity() < 34) { return error(); }
-#endif
     payload.clear();
     for( ; i < unpacked.size(); i++ )
     {
@@ -801,9 +778,7 @@ bool GDL90::ownership_or_traffic_report_encode( etl::ivector<uint8_t>& unpacked,
                                                         EMITTER emitter, const etl::string_view call_sign, EMERGENCY_PRIO emergency_prio_code ) const
 {
 
-#ifndef NDEBUG
     if (unpacked.capacity() < 28) { return error(); }
-#endif
     unpacked.clear();
     if ( uint32_t(alert_status) > uint32_t(ALERT_STATUS::__LAST) ) return error();
     if ( uint32_t(addr_type) > uint32_t(ADDR_TYPE::__LAST) ) return error();
@@ -818,33 +793,34 @@ bool GDL90::ownership_or_traffic_report_encode( etl::ivector<uint8_t>& unpacked,
     if ( vert_velocity > 0xfff ) return error();
     if ( track_hdg > 0xff ) return error();
     if ( uint32_t(emitter) > uint32_t(EMITTER::__LAST) ) return error();
-    if ( !is_valid_call_sign( call_sign.cbegin() ) ) return error();
+    if ( !is_valid_call_sign( call_sign ) ) return error();
     if ( uint32_t(emergency_prio_code) > uint32_t(EMERGENCY_PRIO::__LAST) ) return error();
-    unpacked.push_back( uint8_t( is_ownership ? MESSAGE_ID::OWNERSHIP_REPORT : MESSAGE_ID::TRAFFIC_REPORT ) );
-    unpacked.push_back( (uint8_t(alert_status) << 4) | uint8_t(addr_type) );
-    unpacked.push_back( (participant_address >> 16) & 0xff );
-    unpacked.push_back( (participant_address >> 8) & 0xff );
-    unpacked.push_back( (participant_address >> 0) & 0xff );
-    unpacked.push_back( (latitude >> 16) & 0xff );
-    unpacked.push_back( (latitude >> 8) & 0xff );
-    unpacked.push_back( (latitude >> 0) & 0xff );
-    unpacked.push_back( (longitude >> 16) & 0xff );
-    unpacked.push_back( (longitude >> 8) & 0xff );
-    unpacked.push_back( (longitude >> 0) & 0xff );
-    unpacked.push_back( (altitude >> 4) & 0xff );
-    unpacked.push_back( (((altitude >> 0) & 0xf) << 4) | misc );
-    unpacked.push_back( (uint8_t(nic) << 4) | uint8_t(nacp) );
-    unpacked.push_back( (horiz_velocity >> 4) & 0xff );
-    unpacked.push_back( (((horiz_velocity >> 0) & 0xf) << 4) | ((vert_velocity >> 8) & 0xf) );
-    unpacked.push_back( (vert_velocity >> 0) & 0xff );
-    unpacked.push_back( track_hdg );
-    unpacked.push_back( uint8_t(emitter) );
-    for( uint32_t i = 0; i < 8; i++ )
+    unpacked.resize(28);
+    auto *report = unpacked.data();
+    report[0] = uint8_t( is_ownership ? MESSAGE_ID::OWNERSHIP_REPORT : MESSAGE_ID::TRAFFIC_REPORT );
+    report[1] = (uint8_t(alert_status) << 4) | uint8_t(addr_type);
+    report[2] = (participant_address >> 16) & 0xff;
+    report[3] = (participant_address >> 8) & 0xff;
+    report[4] = (participant_address >> 0) & 0xff;
+    report[5] = (latitude >> 16) & 0xff;
+    report[6] = (latitude >> 8) & 0xff;
+    report[7] = (latitude >> 0) & 0xff;
+    report[8] = (longitude >> 16) & 0xff;
+    report[9] = (longitude >> 8) & 0xff;
+    report[10] = (longitude >> 0) & 0xff;
+    report[11] = (altitude >> 4) & 0xff;
+    report[12] = (((altitude >> 0) & 0xf) << 4) | misc;
+    report[13] = (uint8_t(nic) << 4) | uint8_t(nacp);
+    report[14] = (horiz_velocity >> 4) & 0xff;
+    report[15] = (((horiz_velocity >> 0) & 0xf) << 4) | ((vert_velocity >> 8) & 0xf);
+    report[16] = (vert_velocity >> 0) & 0xff;
+    report[17] = track_hdg;
+    report[18] = uint8_t(emitter);
+    for (size_t i = 0; i < 8; ++i)
     {
-        char ch = (i < call_sign.length()) ? call_sign[i] : ' ';
-        unpacked.push_back( ch );
+        report[19 + i] = i < call_sign.size() ? call_sign[i] : ' ';
     }
-    unpacked.push_back( uint8_t(emergency_prio_code) << 4 );
+    report[27] = uint8_t(emergency_prio_code) << 4;
     return true;
 }
 
@@ -884,9 +860,7 @@ bool GDL90::ownership_or_traffic_report_decode( const etl::ivector<uint8_t>& unp
     vert_velocity |= unpacked[i++];
     track_hdg = unpacked[i++];
     emitter = EMITTER( unpacked[i++] );
-#ifndef NDEBUG
     if (call_sign.capacity() < 8) { return error(); }
-#endif
     call_sign.clear();
 
     uint32_t pending_spaces = 0;
@@ -947,9 +921,7 @@ bool GDL90::height_decode( uint32_t height_encoded, float& height ) const
 
 bool GDL90::height_above_terrain_encode(       etl::ivector<uint8_t>& unpacked, uint32_t  height ) const
 {
-#ifndef NDEBUG
     if (unpacked.capacity() < 3) { return error(); }
-#endif
     unpacked.clear();
     if ( height >= (1 << 16) ) return error();
     unpacked.push_back( uint8_t(MESSAGE_ID::HEIGHT_ABOVE_TERRAIN) );
@@ -960,9 +932,7 @@ bool GDL90::height_above_terrain_encode(       etl::ivector<uint8_t>& unpacked, 
 
 bool GDL90::height_above_terrain_decode( const etl::ivector<uint8_t>& unpacked, uint32_t& height ) const
 {
-#ifndef NDEBUG
     if ( unpacked.size() != 3 ) return error();
-#endif
     size_t i = 0;
     if ( unpacked[i++] != uint8_t(MESSAGE_ID::HEIGHT_ABOVE_TERRAIN) ) return error();
     height = unpacked[i++] << 8;
@@ -1017,9 +987,7 @@ bool GDL90::vertical_figure_of_merit_decode( uint32_t  vertical_figure_of_merit_
 bool GDL90::ownership_geometric_altitude_encode(       etl::ivector<uint8_t>& unpacked, uint32_t  geo_altitude, bool  vertical_warning, uint32_t  vertical_figure_of_merit ) const
 {
 
-#ifndef NDEBUG
     if (unpacked.capacity() < 5) { return error(); }
-#endif
     unpacked.clear();
     if ( geo_altitude > 0xffff ) return error();
     if ( vertical_figure_of_merit > 0x7fff ) return error();
@@ -1050,9 +1018,7 @@ bool GDL90::ownership_geometric_altitude_decode( const etl::ivector<uint8_t>& un
 bool GDL90::foreflight_id_encode(       etl::ivector<uint8_t>& unpacked, uint64_t  device_serial_number, const etl::string_view device_name, const etl::string_view device_long_name, uint32_t  capabilities_mask ) const
 {
 
-#ifndef NDEBUG
     if (unpacked.capacity() < 39) { return error(); }
-#endif
     unpacked.clear();
     if ( device_name.length() > 8 ) return error();
     if ( device_long_name.length() > 16 ) return error();
@@ -1083,9 +1049,7 @@ bool GDL90::foreflight_id_encode(       etl::ivector<uint8_t>& unpacked, uint64_
 
 bool GDL90::foreflight_id_decode( const etl::ivector<uint8_t>& unpacked, uint64_t& device_serial_number, etl::istring& device_name, etl::istring& device_long_name, uint32_t& capabilities_mask ) const
 {
-#ifndef NDEBUG
     if (device_name.capacity() < 8 || device_long_name.capacity() < 16) { return error(); }
-#endif
     if ( unpacked.size() != 39 ) return error();
     uint32_t i = 0;
     MESSAGE_ID id = MESSAGE_ID( unpacked[i++] );
@@ -1175,9 +1139,7 @@ bool GDL90::foreflight_heading_decode( uint32_t  heading_encoded, float& heading
 
 bool GDL90::foreflight_ahrs_encode(       etl::ivector<uint8_t>& unpacked, uint32_t  roll, uint32_t  pitch, uint32_t  heading, uint32_t  ias, uint32_t  tas ) const
 {
-#ifndef NDEBUG
     if (unpacked.capacity() < 12) { return error(); }
-#endif
     unpacked.clear();
     int32_t roll_s  = roll  | ((roll  >= 0x8000) ? 0xffff0000 : 0x00000000);
     int32_t pitch_s = pitch | ((pitch >= 0x8000) ? 0xffff0000 : 0x00000000);
@@ -1236,9 +1198,7 @@ bool GDL90::sx_heartbeat_encode(etl::ivector<uint8_t> &unpacked,
                                 const etl::span<etl::pair<float, float>> &towers) const
 {
     if (towers.size() > 255) { return error(); }
-#ifndef NDEBUG
     if (unpacked.capacity() < 30 + 6 * towers.size()) { return error(); }
-#endif
     unpacked.clear();
     unpacked.push_back(uint8_t(MESSAGE_ID::HILTON_SX_HEARTBEAT));
     unpacked.push_back('S');

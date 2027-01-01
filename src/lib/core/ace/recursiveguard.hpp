@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 /**
  * @brief Guards against recursive calls. It can potentially prevent stack races, use with care...

@@ -4,7 +4,7 @@
 #include <catch2/matchers/catch_matchers_all.hpp>
 #define private public
 
-#include <stdio.h>
+#include <cstdio>
 #include <cstring>
 #include "circularbuffer.hpp"
 

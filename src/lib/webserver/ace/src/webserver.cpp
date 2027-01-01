@@ -1,7 +1,8 @@
 #include "../webserver.hpp"
+#include "etl/map.h"
 
 /* System. */
-#include <stdio.h>
+#include <cstdio>
 
 /* LWIP. */
 #include "lwipopts.h"
@@ -16,6 +17,7 @@
 /* GATAS. */
 #include "ace/coreutils.hpp"
 #include "ace/lwipraiilock.hpp"
+#include "ace/poolallocator.hpp"
 
 Webserver *webserver;
 
@@ -24,140 +26,138 @@ Webserver *webserver;
 extern struct tcp_pcb *tcp_input_pcb;
 inline etl::map<uint32_t, uint32_t, 4> captiveCheck;
 
-/* Other consts */
-constexpr etl::string_view X_GATAS_METHOD_DELETE = "X-Method: DELETE"; // Custom HTTP header for method intent
-constexpr size_t MAX_POST_BODY_SIZE = 1024;
-
-static struct RequestContext_t
+namespace
 {
-    void *connection;
-    GATAS::ConfigPathString uri;
-    enum
-    {
-        POST,
-        DELETE
-    } method;
-    char buffer[MAX_POST_BODY_SIZE];
-    size_t bufferPosition;
-    size_t expectedContentLength;
-    bool failed;
-} requestContext;
+constexpr etl::string_view X_GATAS_METHOD_DELETE = "X-Method: DELETE"; // Custom HTTP header for method intent
+constexpr size_t SMALL_BUFFER_SIZE = 1024;
+constexpr size_t LARGE_BUFFER_SIZE = GATAS::CONFIG_TEXT_CAPACITY;
+constexpr size_t SMALL_BUFFER_COUNT = 2;
+constexpr size_t LARGE_BUFFER_COUNT = 1;
+using RequestPool = MultiPoolAllocator<PoolSpec<SMALL_BUFFER_SIZE, SMALL_BUFFER_COUNT>,
+                                       PoolSpec<LARGE_BUFFER_SIZE, LARGE_BUFFER_COUNT>>;
+RequestPool requestPool;
 
-/**
- * At this moment only one post request is supported at a time
- * Returns ERR_USE when another post is ongoing
- */
+// lwIP serializes the HTTP callbacks. Connection slots only track POST state.
+struct RequestContext
+{
+    void *connection = nullptr;
+    GATAS::ConfigPathString uri;
+    PoolOwnedPtr<RequestPool, char> body;
+    size_t receivedLength = 0;
+    size_t expectedLength = 0;
+    bool deleting = false;
+    bool failed = false;
+};
+RequestContext requests[SMALL_BUFFER_COUNT + LARGE_BUFFER_COUNT];
+
+RequestContext *findRequest(void *connection)
+{
+    for (auto &request : requests)
+    {
+        if (request.connection == connection)
+        {
+            return &request;
+        }
+    }
+    return nullptr;
+}
+}
+
 err_t httpd_post_begin(void *connection, const char *uri, const char *http_request,
                        u16_t http_request_len, int content_len, char *response_uri,
                        u16_t response_uri_len, u8_t *post_auto_wnd)
 {
     LWIP_UNUSED_ARG(http_request_len);
-    etl::string_view sv_uri(uri);
-    etl::string_view sv_http_request(http_request);
-
-    if (!sv_uri.starts_with("/api/"))
+    if (!etl::string_view(uri).starts_with("/api/") || content_len <= 0 ||
+        static_cast<size_t>(content_len) >= LARGE_BUFFER_SIZE)
     {
         snprintf(response_uri, response_uri_len, "/error.json");
         return ERR_ARG;
     }
 
-    if (requestContext.connection != nullptr)
+    auto *request = findRequest(nullptr);
+    if (!request)
     {
         snprintf(response_uri, response_uri_len, "/error.json");
-        return ERR_USE; // Only one POST at a time
+        return ERR_USE;
     }
 
-    *post_auto_wnd = 1; // Must be set to 1
-    requestContext =
-        {
-            .connection = connection,
-            .uri = uri,
-            .method = RequestContext_t::POST,
-            .buffer = {},
-            .bufferPosition = 0,
-            .expectedContentLength = content_len > 0 ? static_cast<size_t>(content_len) : 0,
-            .failed = content_len <= 0 || static_cast<size_t>(content_len) >= sizeof(requestContext.buffer)};
-
-    // LWiP doesn't handle DELETE requests, so the Frontend must add this as a header to indicate a DELETE request within a POST
-    if (sv_http_request.find(X_GATAS_METHOD_DELETE) != etl::string_view::npos)
+    const bool deleting = etl::string_view(http_request).find(X_GATAS_METHOD_DELETE) != etl::string_view::npos;
+    const auto bodyLength = static_cast<size_t>(content_len);
+    if (!deleting)
     {
-        requestContext.method = RequestContext_t::DELETE;
+        auto *body = static_cast<char *>(requestPool.alloc(bodyLength + 1));
+        if (!body)
+        {
+            ++webserver->statistics.memAllocErr;
+            snprintf(response_uri, response_uri_len, "/error.json");
+            return ERR_MEM;
+        }
+        request->body.adopt(requestPool, body);
     }
 
+    request->connection = connection;
+    request->uri = uri;
+    request->expectedLength = bodyLength;
+    request->deleting = deleting;
+    *post_auto_wnd = 1;
     return ERR_OK;
 }
 
-/**
- * Copy received data into the requestContext buffer
- * Note: httpd_post_receive_data can be called multiple times for one requets
- *
- * A request which cannot be collected completely is consumed and marked as
- * failed. Returning ERR_OK prevents lwIP from retrying a body that can never fit.
- */
 err_t httpd_post_receive_data(void *connection, struct pbuf *p)
 {
-    if (requestContext.connection == connection)
+    auto *request = findRequest(connection);
+    if (request && !request->failed)
     {
-        const size_t receivedLength = p->tot_len;
-        if (requestContext.failed ||
-            receivedLength > (sizeof(requestContext.buffer) - requestContext.bufferPosition - 1))
+        const auto length = p->tot_len;
+        if (length > request->expectedLength - request->receivedLength ||
+            (!request->deleting && pbuf_copy_partial(p, request->body.get() + request->receivedLength, length, 0) != length))
         {
-            requestContext.failed = true;
+            request->failed = true;
         }
         else
         {
-            auto copied = pbuf_copy_partial(p, requestContext.buffer + requestContext.bufferPosition, receivedLength, 0);
-            if (copied != receivedLength)
-            {
-                requestContext.failed = true;
-            }
-            else
-            {
-                requestContext.bufferPosition += receivedLength;
-            }
+            request->receivedLength += length;
         }
     }
     pbuf_free(p);
     return ERR_OK;
 }
 
-/**
- * Handle the post finished request by calling the correct routines and doing the 'work'
- */
 void httpd_post_finished(void *connection, char *response_uri, u16_t response_uri_len)
 {
+    auto *request = findRequest(connection);
     bool requestSucceeded = false;
-
-    if (requestContext.connection != connection)
+    if (request)
     {
-        snprintf(response_uri, response_uri_len, "/error.json");
-        return;
-    }
-
-    auto path = CoreUtils::parsePath(requestContext.uri);
-    if (!requestContext.failed && path.size() >= 3)
-    {
-        // Lookup can be cached externally if stable.
-        auto *configModule = static_cast<Configuration *>(BaseModule::moduleByName(*webserver, path[1]));
-
-        if (configModule)
+        // lwIP also calls this when a connection closes during an upload.
+        if (!request->failed && request->receivedLength == request->expectedLength)
         {
-            if (requestContext.method == RequestContext_t::POST &&
-                requestContext.bufferPosition == requestContext.expectedContentLength)
+            auto path = CoreUtils::parsePath(request->uri);
+            if (path.size() >= 3)
             {
-                // Null terminate the buffer, httpd_post_receive_data ensures there is room.
-                requestContext.buffer[requestContext.bufferPosition] = '\0';
-                requestSucceeded = configModule->setData(requestContext.buffer, requestContext.uri);
-            }
-            else if (requestContext.method == RequestContext_t::DELETE)
-            {
-                requestSucceeded = configModule->deleteData(requestContext.uri);
+                auto *module = BaseModule::moduleByName(*webserver, path[1]);
+                if (module)
+                {
+                    if (request->deleting)
+                    {
+                        if (path[1] == Configuration::NAME)
+                        {
+                            requestSucceeded = static_cast<Configuration *>(module)->deleteData(request->uri);
+                        }
+                    }
+                    else
+                    {
+                        auto *body = request->body.get();
+                        body[request->receivedLength] = '\0';
+                        requestSucceeded = module->setData({body, request->receivedLength}, request->uri);
+                    }
+                }
             }
         }
+        *request = RequestContext{};
     }
-
     snprintf(response_uri, response_uri_len, requestSucceeded ? "/ok.json" : "/error.json");
-    requestContext.connection = nullptr;
 }
 
 // ******************************************
@@ -220,7 +220,7 @@ int fs_open_custom(fs_file *file, const char *name)
     auto path = CoreUtils::parsePath(pathString);
 
     // Test if this is an request for api data requests
-    if (path.size() == 0)
+    if (path.size() < 3)
     {
         return 0;
     }
@@ -233,44 +233,62 @@ int fs_open_custom(fs_file *file, const char *name)
     // }
 
     // GaTas API calls
-    if (path.back() != "json" || path.front() != "api")
+    const bool ini = path[1] == "Config" && path.back() == "ini";
+    if ((!ini && path.back() != "json") || path.front() != "api")
     {
         return 0;
     }
 
-    BaseModule *module = BaseModule::moduleByName(*webserver, path[1].c_str());
+    BaseModule *module = BaseModule::moduleByName(*webserver, path[1]);
     if (module == nullptr)
     {
         return 0;
     }
 
     memset(file, 0, sizeof(fs_file));
-    file->pextension = mem_malloc(Webserver::MAX_CONTENT_SIZE + 1);
-    if (file->pextension)
+    const auto firstSize = pathString == "/api/Config.ini" ? LARGE_BUFFER_SIZE : SMALL_BUFFER_SIZE;
+    for (auto size = firstSize; ; size = LARGE_BUFFER_SIZE)
     {
-        // Get the response and get it's size in the large buffer first
-        etl::string_ext response((char *)file->pextension, Webserver::MAX_CONTENT_SIZE);
+        auto *buffer = static_cast<char *>(requestPool.alloc(size));
+        if (!buffer)
+        {
+            ++webserver->statistics.memAllocErr;
+            break;
+        }
+
+        etl::string_ext response(buffer, size);
         etl::string_stream stream(response);
         module->getData(stream, pathString);
+        if (!response.is_truncated())
+        {
+            file->pextension = buffer;
+            file->data = buffer;
+            file->len = response.size();
+            file->index = file->len;
+            return 1;
+        }
 
-        file->data = (const char *)file->pextension;
-        file->len = response.size();
-        file->index = file->len; // We set index to len to indicate that the complete file has been read and the server can send and close the response
-        // file->flags = FS_FILE_FLAGS_HEADER_PERSISTENT;
-        return 1;
+        requestPool.release(buffer);
+        if (size == LARGE_BUFFER_SIZE)
+        {
+            break;
+        }
     }
-    else
-    {
-        webserver->statistics.memAllocErr += 1;
-    }
-    return 0;
+
+    static constexpr etl::string_view unavailable =
+        "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    file->data = unavailable.data();
+    file->len = unavailable.size();
+    file->index = file->len;
+    file->flags = FS_FILE_FLAGS_HEADER_INCLUDED;
+    return 1;
 }
 
 void fs_close_custom(fs_file *file)
 {
     if (file && file->pextension)
     {
-        mem_free(file->pextension);
+        requestPool.release(file->pextension);
         file->pextension = nullptr;
     }
 }
@@ -292,17 +310,17 @@ int fs_read_custom(struct fs_file *file, char *buffer, int count)
 void Webserver::getData(etl::string_stream &stream, const etl::string_view path) const
 {
     (void)path;
-    const auto registeredModules = BaseModule::registeredModules();
+    const auto modules = BaseModule::registeredModules();
     stream << "{";
     stream << "\"modules\":{";
 
-    for (auto it = registeredModules.cbegin(); it != registeredModules.cend(); it++)
+    for (size_t i = 0; i < modules.size(); ++i)
     {
-        stream << "\"" << it->first << "\": {\"poststatus\": " << (uint8_t)(it->second.result) << "}";
-        if (etl::next(it) != registeredModules.cend())
+        if (i)
         {
             stream << ",";
         }
+        stream << "\"" << modules[i].name << "\": {\"poststatus\": " << static_cast<uint8_t>(BaseModule::moduleStatus(i).result) << "}";
     }
     stream << "}";
     stream << ",\"memAlloc:err\":" << statistics.memAllocErr;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #include "pico/binary_info.h"
 #include "pico/stdlib.h"
@@ -29,7 +29,7 @@ class Idle : public BaseModule, public etl::message_router<Idle, GATAS::WifiConn
 
     friend class message_router;
     TaskHandle_t taskHandle;
-    uint ledStatusIndicatorPin;
+    const int8_t ledStatusIndicatorPin;
     bool hasGpsFix;
     GATAS::WifiMode wifiMode;
     uint32_t blinkPattern;                     // Calculate blink Pattern created by /sa calculatePattern()
@@ -50,17 +50,15 @@ protected:
 
 public:
     static constexpr const etl::string_view NAME = "Idle";
-    Idle(etl::imessage_bus &bus, const Configuration &config) : BaseModule(bus, NAME),
+    Idle(etl::imessage_bus &bus, int8_t statusPin) : BaseModule(bus, NAME),
                                                                 taskHandle(nullptr),
-                                                                ledStatusIndicatorPin(UINT8_MAX),
+                                                                ledStatusIndicatorPin(statusPin),
                                                                 hasGpsFix(false),
                                                                 wifiMode(GATAS::WifiMode::NC),
                                                                 blinkPattern(0b0000000111000111),
                                                                 patternStep(Idle::PATTERN_STEPS),
                                                                 runningPattern(0x11111111)
     {
-        ledStatusIndicatorPin = config.valueByPath(26, "port5", "O0");
-        (void)config;
     }
 
     virtual ~Idle() = default;

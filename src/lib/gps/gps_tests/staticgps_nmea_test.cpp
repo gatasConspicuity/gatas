@@ -116,6 +116,33 @@ void AbstractGnss::processNewSentenceFromTask(const etl::array_view<char> &sente
     publishedSentences.push_back(copy);
 }
 
+namespace
+{
+    bool mockNtpRequestResult = false;
+    unsigned mockNtpRequestCalls = 0;
+    unsigned ntpTaskSteps = 0;
+    struct StopNtpTask {};
+
+    BaseType_t ntpTaskHook(uint32_t *notification)
+    {
+        if (ntpTaskSteps++ == 0)
+        {
+            time_us_64_SET(0);
+            *notification = StaticGPS::NETWORK_CHANGED;
+        }
+        else if (ntpTaskSteps == 2)
+        {
+            time_us_64_SET(5'000'000);
+            *notification = StaticGPS::SEND_SENTENCES;
+        }
+        else
+        {
+            throw StopNtpTask{};
+        }
+        return pdPASS;
+    }
+}
+
 NtpClient::NtpClient(TimeCallback timeCallback_, PpsCallback ppsCallback_, FailureCallback failureCallback_)
     : timeCallback(timeCallback_),
       ppsCallback(ppsCallback_),
@@ -137,7 +164,47 @@ NtpClient::ServerName NtpClient::serverName() const
 
 bool NtpClient::requestTime()
 {
+    ++mockNtpRequestCalls;
+    return mockNtpRequestResult;
+}
+
+bool NtpClient::isPending() const
+{
     return false;
+}
+
+TEST_CASE("StaticGPS checks pending NTP requests again after the retry interval")
+{
+    GATAS::ThreadSafeBus<4> bus;
+    StaticGpsConfig config(bus);
+    StaticGPS staticGps(bus, config);
+    staticGps.wifiConnected = true;
+    mockNtpRequestResult = true;
+    mockNtpRequestCalls = 0;
+    ntpTaskSteps = 0;
+    publishedSentences.clear();
+    mockTaskNotifyWaitHook = ntpTaskHook;
+    try
+    {
+        staticGps.task();
+    }
+    catch (const StopNtpTask &)
+    {
+    }
+    mockTaskNotifyWaitHook = nullptr;
+    mockNtpRequestResult = false;
+    REQUIRE(mockNtpRequestCalls == 2);
+}
+
+TEST_CASE("StaticGPS forwards NTP timeout notifications")
+{
+    GATAS::ThreadSafeBus<4> bus;
+    StaticGpsConfig config(bus);
+    StaticGPS staticGps(bus, config);
+    xTaskNotifyCalled = false;
+    staticGps.onNtpFailure(NtpClient::Failure::TIMEOUT);
+    REQUIRE(xTaskNotifyCalled);
+    REQUIRE(xTaskNotifyulValue == StaticGPS::NTP_TIMEOUT);
 }
 
 TEST_CASE("StaticGPS NMEA sentences are accepted by the GPS decoder parser")

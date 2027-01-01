@@ -4,10 +4,10 @@
 
 #pragma once
 
-#include <stdio.h>
+#include <cstdio>
 
-#include <string.h>
-#include <stdint.h>
+#include <cstring>
+#include <cstdint>
 #include "pico/stdlib.h"
 
 #include "ace/ognconv.hpp"

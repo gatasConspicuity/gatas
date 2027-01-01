@@ -28,21 +28,17 @@ public:
              GATAS::AddressType::ICAO,
              false,
              false},
-            {{GATAS::DataSource::OGN, GATAS::DataSourceMode::RX_TX}}};
+            {{GATAS::ConspicuityProtocol::OGN, GATAS::ProtocolMode::RX_TX}}};
     }
 
-    virtual const GATAS::PinTypeMap pinMap(const etl::string_view moduleName, const etl::string_view fallback = etl::string_view()) const override
-    {
-        GATAS::PinTypeMap m;
-        return m;
-    };
+    bool hasSection(etl::string_view) const override { return true; }
 
     virtual bool deleteData(const etl::string_view fullPath) override
     {
         return true;
     }
 
-    virtual int valueByPath(int defaultValue, const etl::string_view pathToValue, const etl::string_view key) const override
+    int32_t valueByPath(int32_t defaultValue, const etl::string_view pathToValue, const etl::string_view key) const override
     {
         return 0;
     };

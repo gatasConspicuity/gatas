@@ -81,48 +81,38 @@
 #else
 /* Static idle and timer task storage now lives in .bss, so return the equivalent
  * space from the FreeRTOS heap to the libc heap used for module allocation. */
-#define configTOTAL_HEAP_SIZE                   (60*1024)
+// Increasing the value, give more memory to FreeRTOS
+#define configTOTAL_HEAP_SIZE                   (50*1024)
 #endif
 #define configAPPLICATION_ALLOCATED_HEAP        0
 
-/* Hook function related definitions. */
-#if GATAS_FREERTOS_DEBUG == 1
-/* Hook function related definitions. */
+/* Hooks and task diagnostics */
+#define configUSE_DAEMON_TASK_STARTUP_HOOK      0
+#define configUSE_APPLICATION_TASK_TAG          0
+
+// Runtime stats need the trace facility to read per-task counters.
+#define configUSE_TRACE_FACILITY                configGENERATE_RUN_TIME_STATS
+#define configUSE_STATS_FORMATTING_FUNCTIONS    configGENERATE_RUN_TIME_STATS
+
+// Both Debug and Release leave these diagnostics off by default.
+// Configure with -DGENERATE_RUN_TIME_STATS=ON to enable them.
+#if defined(GATAS_FREERTOS_DEBUG) && GATAS_FREERTOS_DEBUG == 1
 #define configCHECK_FOR_STACK_OVERFLOW          2
 #define configUSE_MALLOC_FAILED_HOOK            1
-#define configUSE_DAEMON_TASK_STARTUP_HOOK      0
 
-/* Run time and task stats gathering related definitions. */
-#define configUSE_APPLICATION_TASK_TAG          0
-
-// When configGENERATE_RUN_TIME_STATS is enabled FreeRTOS will collect runtime data
-#define configGENERATE_RUN_TIME_STATS           0
-// When configSHOW_RUN_TIME_STATS is 1, additional data is dumped to the UART when configGENERATE_RUN_TIME_STATS is 1, else it's just collected
-#define configSHOW_RUN_TIME_STATS               ( configGENERATE_RUN_TIME_STATS )
+// FreeRTOS collects runtime in microseconds. The diagnostics task prints
+// per-task runtime and stack high-water marks to the configured console.
+#define configGENERATE_RUN_TIME_STATS           1
 #define configRECORD_STACK_HIGH_ADDRESS         1
-
-#if configGENERATE_RUN_TIME_STATS == 1
-#define configUSE_TRACE_FACILITY                1
-#define configUSE_STATS_FORMATTING_FUNCTIONS    1
-#define configRUN_TIME_COUNTER_TYPE uint32_t
-void configureRuntimeStatsTimer();
-configRUN_TIME_COUNTER_TYPE getRuntimeCounterValue();
+#define configRUN_TIME_COUNTER_TYPE             uint32_t
+void configureRuntimeStatsTimer(void);
+configRUN_TIME_COUNTER_TYPE getRuntimeCounterValue(void);
 #define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() configureRuntimeStatsTimer()
 #define portGET_RUN_TIME_COUNTER_VALUE() getRuntimeCounterValue()
-#endif
-
 #else
-/* Run time and task stats gathering related definitions. */
-/* Hook function related definitions. */
 #define configCHECK_FOR_STACK_OVERFLOW          0
 #define configUSE_MALLOC_FAILED_HOOK            0
-#define configUSE_DAEMON_TASK_STARTUP_HOOK      0
-
-/* Run time and task stats gathering related definitions. */
 #define configGENERATE_RUN_TIME_STATS           0
-// ##define configUSE_TRACE_FACILITY                0
-#define configUSE_STATS_FORMATTING_FUNCTIONS    0
-#define configUSE_APPLICATION_TASK_TAG          0
 #endif
 
 /* Co-routine related definitions. */
@@ -133,7 +123,9 @@ configRUN_TIME_COUNTER_TYPE getRuntimeCounterValue();
 #define configUSE_TIMERS                        1
 #define configTIMER_TASK_PRIORITY               ( configMAX_PRIORITIES - 1 )
 #define configTIMER_QUEUE_LENGTH                15
-#define configTIMER_TASK_STACK_DEPTH            1024
+// 25-Nov-2026 Change from 1024 to 128
+// 22-Dec-2026 Change from 128 to 160
+#define configTIMER_TASK_STACK_DEPTH            160
 
 /* Interrupt nesting behaviour configuration. */
 /*

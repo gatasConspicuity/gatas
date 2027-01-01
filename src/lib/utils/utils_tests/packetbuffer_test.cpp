@@ -1,7 +1,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
-#include <stdio.h>
+#include <cstdio>
 #include "../ace/packetbuffer.hpp"
 #include "ace/coreutils.hpp"
 #include "testhelpers.h"

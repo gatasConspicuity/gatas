@@ -8,3 +8,6 @@ minmea
 tests
 example
 *.exe
+!run-tests.sh
+build-tests/
+minmea_tests

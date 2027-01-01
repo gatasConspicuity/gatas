@@ -15,7 +15,7 @@ class GaTasModules extends El {
     });
 
     // Modules we want to hide because they where never tested, or don't provide any usefull information now
-    this.hide = ["Idle", "AceSpi_0", "AceSpi_1", "SerialADSB"];
+    this.hide = ["Idle", "Spi_0", "Spi_1", "SerialADSB"];
 
     // All modules that can be monitored (Sometime we should automate this by reading this from the Microcontroller)
     this.monitorable = [
@@ -32,12 +32,15 @@ class GaTasModules extends El {
       "RxDataFrameQueue",
       "Sx1262_0",
       "Sx1262_1",
+      "Lr2021_0",
+      "Lr2021_1",
       "UbloxM8N",
-      "L76B",
+      "Quectel76",
       "StaticGPS",
       "ADSBDecoder",
       "Dump1090Client",
       "Bmp280",
+      "Bmp580",
       "Config",
       "AircraftTracker",
       "DataPort",
@@ -52,7 +55,7 @@ class GaTasModules extends El {
       "AircraftTracker",
       "Gdl90Service",
       "DataPort",
-      "L76B",
+      "Quectel76",
       "UbloxM8N",
       "StaticGPS",
       "WifiService",
@@ -60,8 +63,11 @@ class GaTasModules extends El {
       "GDLoverUDP",
       "Dump1090Client",
       "Bmp280",
+      "Bmp580",
       "Sx1262_0",
       "Sx1262_1",
+      "Lr2021_0",
+      "Lr2021_1",
       "Bluetooth",
       "GatasConnect",
       "GatasConnectUDP"
@@ -76,12 +82,15 @@ class GaTasModules extends El {
       "Gdl90Service",
       "Dump1090Client",
       "Bmp280",
+      "Bmp580",
       "ADSL",
       "SerialADSB",
-      "Sx1262_1",
       "Sx1262_0",
+      "Sx1262_1",
+      "Lr2021_0",
+      "Lr2021_1",
       "UbloxM8N",
-      "L76B",
+      "Quectel76",
       "StaticGPS",
       "RadioTunerRx",
       "RadioTunerTx",
@@ -117,20 +126,23 @@ class GaTasModules extends El {
       Flarm: (html) => html`Sends and receives Flarm protocol messages.`,
       Ogn1: (html) => html`Sends and receives OGN protocol messages.`,
       ADSL: (html) => html`Sends and receives ADS-L protocol messages.`,
-      ADSBDecoder: (html) => html`Receives ADS-B (extended squitter) messages. Requires an input module like SerialADSB or Dump1090Client.`,
+      ADSBDecoder: (html) => html`Decodes ADS-B messages from an LR2021 with 1090 MHz reception, SerialADSB, or Dump1090Client.`,
       SerialADSB: (html) => html`Receives ADS-B messages from hardware like the GNS5892. Requires an ADSB Decoder to process messages.`,
       Dump1090Client: (html) => html`Receives ADS-B messages from Dump1090. Requires an ADSB Decoder to process messages.`,
       Bmp280: (html) => html`Reads atmospheric pressure using the Bmp280 hardware.`,
-      AceSpi_0: (html) => html`Core module for controlling SPI access between different modules.`,
-      AceSpi_1: (html) => html`Core module for controlling SPI access between different modules.`,
+      Bmp580: (html) => html`Reads temperature-compensated atmospheric pressure from a BMP580 over I²C.`,
+      Spi_0: (html) => html`Core module for controlling SPI access between different modules.`,
+      Spi_1: (html) => html`Core module for controlling SPI access between different modules.`,
       Config: (html) => html`Core module for receiving and storing configurations.`,
       GpsDecoder: (html) => html`Core module for decoding GPS NMEA messages.`,
       UbloxM8N: (html) => html`Configures uBlox GPS devices`,
-      L76B: (html) => html`Configures L76B GPS devices`,
+      Quectel76: (html) => html`Configures Quectel76 GPS devices`,
       StaticGPS: (html) => html`Generates a configured fixed GPS position and synchronizes UTC time over the network. No GPS hardware is required.`,
       PicoRtc: (html) => html`Reads GPS messages and handles accurate time tracking for various protocols.`,
       Sx1262_0: (html) => html`Radio module 1. Sends and receives ADS-L, OGN, and Flarm protocols.`,
       Sx1262_1: (html) => html`Radio module 2. Sends and receives ADS-L, OGN, and Flarm protocols.`,
+      Lr2021_0: (html) => html`Radio module 1. Sends and receives ADS-L, OGN, and Flarm protocols.`,
+      Lr2021_1: (html) => html`Radio module 2. Sends and receives ADS-L, OGN, and Flarm protocols.`,
       RadioTunerRx: (html) => html`Manages timings for receiving multiple protocols over one or more radios (Flarm, OGN, and ADS-L).`,
       RadioTunerTx: (html) => html`Manages sending regular position messages over different protocols like Flarm, OGN, and ADS-L.`,
       RxDataFrameQueue: (html) =>
@@ -217,7 +229,7 @@ class GaTasModules extends El {
       })
       .then((data) => {
         return store.getModuleData("modules").then((data) => {
-          this.state.enabled = (data ?? "").split(",");
+          this.state.enabled = data;
           return data;
         });
       })
@@ -251,7 +263,7 @@ class GaTasModules extends El {
       this.state.enabled.push(moduleName);
     }
 
-    store.updateModuleData("modules", this.state.enabled.join(",")).then((data) => {
+    store.updateModuleData("modules", this.state.enabled).then((data) => {
       return data;
     });
   }
